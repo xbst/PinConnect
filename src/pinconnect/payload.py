@@ -39,9 +39,12 @@ def _payload_members() -> list[tuple[str, Path]]:
     """``(name inside the zip, file on disk)`` for everything Pyodide needs."""
     members = [("bridge.py", designer_root() / "py" / "bridge.py")]
     for path in sorted(_PKG.rglob("*")):
-        if not path.is_file() or path.suffix not in (".py", ".toml"):
+        if not path.is_file():
             continue
         rel = path.relative_to(_PKG)
+        viewer_asset = rel.parent == Path("viewer") and rel.suffix == ".js"
+        if rel.suffix not in (".py", ".toml") and not viewer_asset:
+            continue
         # Skip caches, the designer (its bridge is added above, and the rest is
         # static files the page loads itself) and the server-side modules.
         if "__pycache__" in rel.parts or rel.parts[0] == "designer":
