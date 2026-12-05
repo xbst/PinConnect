@@ -1,5 +1,5 @@
 // Inlined in the same module as layoutDiagram. The world group and geometry
-// describe the entire printable scene. Its viewBox is the fitted camera.
+// describe the entire printable scene independently of the viewport's camera.
 const svgNS = "http://www.w3.org/2000/svg";
 function attrs(node, values) {
   for (const [name, value] of Object.entries(values)) node.setAttribute(name, value);
@@ -185,6 +185,8 @@ function createDiagram(svg, records, image) {
   const committed = new Map(records.map(d => [d.id, d.groups.map(g => g.opening)]));
   let nodes = new Map(), geometry, world, metrics, checkFonts = false;
   let locked = null, hovered = null, focused = null, traced = null, preview = null;
+  const selectedCard = () => locked === null ? null : geometry?.byId[locked].card;
+  const camera = createCamera(svg, () => geometry?.bounds, selectedCard);
 
   function highlight() {
     const next = locked ?? hovered ?? focused;
@@ -230,9 +232,47 @@ function createDiagram(svg, records, image) {
       previewChoice(null);
       drawChoices(id);
     } else if (locked === id) clear();
-    else { locked = id; highlight(); }
+    else {
+      locked = id;
+      highlight();
+      const drawing = nodes.get(id).drawing;
+      const label = drawing?.svg.querySelector("text[font-size]");
+      const pinSize = label ? Number(label.getAttribute("font-size")) * drawing.scale : 14;
+      camera.reveal(selectedCard(), Math.max(1, 14 / pinSize));
+    }
   }
-  svg.addEventListener("click", event => activate(event.target));
+  // Use the physical contact point before a mobile browser adjusts the click
+  // toward a nearby button. Choices take their first tap. Adjacent small
+  // hotspots share the available hit area according to their actual boxes.
+  let contact;
+  svg.addEventListener("pointerup", event => {
+    contact = event.pointerType === "touch" ? {x: event.clientX, y: event.clientY} : null;
+  });
+  function touchTarget({x, y}) {
+    const visible = document.elementFromPoint(x, y);
+    if (visible?.closest(".dg-card,.dg-spot,.dg-leader")) return visible;
+    const p = camera.worldPoint(x, y), radius = 22 / camera.scale;
+    let nearest, distance = Infinity, centerDistance = Infinity;
+    for (const [id, row] of nodes) {
+      const route = geometry.byId[id];
+      for (const [box, target] of [[route.hotspot, row.spot], [route.card, row.surface]]) {
+        const dx = Math.max(box.x - p.x, p.x - box.x - box.width, 0);
+        const dy = Math.max(box.y - p.y, p.y - box.y - box.height, 0);
+        const d = Math.hypot(dx, dy), c = centerOf(box);
+        const dc = Math.hypot(c.x - p.x, c.y - p.y);
+        if (d <= radius && (d < distance || (d === distance && dc < centerDistance))) {
+          nearest = target;
+          distance = d;
+          centerDistance = dc;
+        }
+      }
+    }
+    return nearest ?? svg;
+  }
+  svg.addEventListener("click", event => {
+    activate(contact && event.detail ? touchTarget(contact) : event.target);
+    contact = null;
+  });
   svg.addEventListener("keydown", event => {
     if ((event.key === "Enter" || event.key === " ") && event.target.closest('[role="button"]')) {
       event.preventDefault();
@@ -297,7 +337,8 @@ function createDiagram(svg, records, image) {
       attrs(row.spot, route.hotspot);
       row.leader.setAttribute("d", route.path);
     }
-    svg.setAttribute("viewBox", viewBox(geometry.bounds));
+    camera.resize();
+    if (svg.hasAttribute("data-zoomed")) camera.reveal(selectedCard());
     if (nodes.has(focusId)) {
       const row = nodes.get(focusId);
       const next = focus.matches(".dg-choice") ? [...row.card.querySelectorAll(".dg-choice")].find(
@@ -318,12 +359,19 @@ function createDiagram(svg, records, image) {
       // Measuring the attached SVG starts any needed web fonts. Recheck once
       // they settle, deferring the measurement while the scene is hidden.
       if (document.fonts) document.fonts.ready.then(() => { checkFonts = true; refreshFonts(); });
-    } else refreshFonts();
+    } else {
+      refreshFonts();
+      camera.resize();
+    }
   }
-  return {show, clear, get geometry() { return geometry; }, get world() { return world; }};
+  function leave() {
+    focused = hovered = null;
+    previewChoice(null);
+    highlight();
+  }
+  return {show, leave, clear, camera, get geometry() { return geometry; }, get world() { return world; }};
 }
 
-const root = document.documentElement;
 const switchButton = document.getElementById("view-switch");
 let scene;
 function escapeDiagram(event) { if (event.key === "Escape") scene.clear(); }
@@ -336,8 +384,9 @@ function setView(view) {
     scene.show();
     document.addEventListener("keydown", escapeDiagram);
   } else {
-    scene?.clear();
+    scene?.leave();
     document.removeEventListener("keydown", escapeDiagram);
+    classicCamera?.resize();
     reflow();
   }
   relayout();
@@ -346,4 +395,5 @@ switchButton?.addEventListener("click", event => {
   event.stopPropagation();
   setView(root.dataset.view === "classic" ? "diagram" : "classic");
 });
-setView(root.dataset.view);
+const requestedView = new URLSearchParams(location.search).get("view");
+setView(switchButton && ["classic", "diagram"].includes(requestedView) ? requestedView : root.dataset.view);

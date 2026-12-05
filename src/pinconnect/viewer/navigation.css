@@ -1,0 +1,17 @@
+.nav-tools { display: flex; gap: 2px; }
+:root:not([data-classic-navigation]):not([data-view="diagram"]) .nav-tools { display: none; }
+.bd-btns { z-index: 1001; max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: flex-end; }
+.nav-tools button { font-size: 20px; opacity: 1; }
+.nav-tools [data-nav="fit"] { font-size: 14px; font-weight: 600; }
+.nav-viewport { touch-action: pan-y; user-select: none; overflow: hidden; }
+.nav-viewport[data-zoomed] { touch-action: none; cursor: grab; }
+.nav-viewport[data-zoomed]:active { cursor: grabbing; }
+.nav-viewport:focus-visible { outline: 2px solid var(--hs-stroke); outline-offset: -2px; }
+.nav-touch-hint { display: none; }
+:root:not([data-embedded]) .nav-scroll-hint { display: none; }
+@media (pointer: coarse) {
+  .bd-btns { gap: 4px; }
+  .bd-btns button { min-width: 44px; height: 44px; }
+  .nav-mouse-hint { display: none; }
+  .nav-touch-hint { display: inline; }
+}

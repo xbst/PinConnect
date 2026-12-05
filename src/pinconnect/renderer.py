@@ -1176,6 +1176,7 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     if theme is None:
         theme = Theme()
     diagram = theme.behavior.default_view == "diagram" or theme.behavior.view_switch_button
+    classic_nav = theme.behavior.classic_pan_zoom
     # Where the tooltip element lives: floating inside the image wrapper, or --
     # in panel mode -- as a permanent box in the board column, holding the pill.
     tt_body = '<div class="tt-c" id="tt-c"></div>'
@@ -1246,10 +1247,10 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
         .replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     )
     viewer = Path(__file__).parent / "viewer"
-    diagram_script = ""
+    assets = ["navigation.js"] if diagram or classic_nav else []
     if diagram:
-        scripts = [viewer.joinpath(name).read_text(encoding="utf-8") for name in ("layout.js", "diagram.js")]
-        diagram_script = '<script type="module">\n' + "\n".join(scripts) + '\n</script>'
+        assets.extend(["layout.js", "diagram.js"])
+    scripts = "\n".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in assets)
     destination = "Show classic view" if theme.behavior.default_view == "diagram" else "Show diagram"
     return _HTML_TEMPLATE.format(
         title=html.escape(board.title), image_path=html.escape(image_src),
@@ -1276,7 +1277,10 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
                           if diagram else f'const C={data_json};'),
         view_attr=f' data-view="{theme.behavior.default_view}"' if diagram else "",
         diagram_css=viewer.joinpath("diagram.css").read_text(encoding="utf-8") if diagram else "",
-        diagram_script=diagram_script,
+        navigation_css=viewer.joinpath("navigation.css").read_text(encoding="utf-8") if assets else "",
+        navigation_buttons=_NAV_BUTTONS if assets else "",
+        classic_nav_attr=' data-classic-navigation' if classic_nav else "",
+        diagram_script=f'<script type="module">\n{scripts}\n</script>' if scripts else "",
         view_button=(f'<button type="button" id="view-switch">{destination}</button>'
                      if theme.behavior.view_switch_button else ""),
         diagram_view=_DIAGRAM_VIEW.format(hint="Select a connector to trace its pinout"
@@ -1284,16 +1288,25 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     )
 
 
+_NAV_BUTTONS = '''<div class="nav-tools" role="group" aria-label="Zoom controls">
+      <button type="button" data-nav="out" aria-label="Zoom out" title="Zoom out">−</button>
+      <button type="button" data-nav="in" aria-label="Zoom in" title="Zoom in">+</button>
+      <button type="button" data-nav="fit" title="Fit to viewport">Fit</button>
+    </div>'''
+
+
 _DIAGRAM_VIEW = '''<div id="diagram-pane">
-    <svg id="diagram-scene" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Connector diagram"></svg>
+    <svg id="diagram-scene" xmlns="http://www.w3.org/2000/svg" tabindex="0" role="group" aria-label="Connector diagram"></svg>
     <div class="diagram-footer"><span>{hint}</span>
+      <span class="nav-mouse-hint">Ctrl or ⌘ + scroll to zoom</span>
+      <span class="nav-touch-hint">Pinch to zoom<span class="nav-scroll-hint"> · Fit to scroll</span></span>
       <a href="https://pinconnect.isiks.tech" target="_blank" rel="noopener">Created with PinConnect</a></div>
   </div>'''
 
 
 _HTML_TEMPLATE = '''\
 <!DOCTYPE html>
-<html lang="en"{view_attr}>
+<html lang="en"{view_attr}{classic_nav_attr}>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1446,6 +1459,7 @@ body{{display:flex;height:100%;overflow:hidden}}
 .tt.panel.has .bb{{visibility:hidden}}
 {behavior_css}
 {diagram_css}
+{navigation_css}
 </style>
 <script>
 /* Theme sync: ?theme=dark|light forces a theme; otherwise follow the embedding
@@ -1503,6 +1517,7 @@ body{{display:flex;height:100%;overflow:hidden}}
 {tooltip_in_board}
   </div>
   <div class="bd-btns">
+    {navigation_buttons}
     {view_button}
     <button class="fs-btn" id="fs-btn" title="Fullscreen" aria-label="Fullscreen">
       <svg class="i-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
@@ -1573,6 +1588,7 @@ function fsEl(){{return document.fullscreenElement||document.webkitFullscreenEle
 function fsApi(){{return !!(document.fullscreenEnabled||document.webkitFullscreenEnabled)}}
 function openFull(){{
   const u=new URL(location.href);
+  if(document.getElementById('view-switch'))u.searchParams.set('view',document.documentElement.dataset.view);
   u.searchParams.set('theme',document.documentElement.getAttribute('data-theme')||
     (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'));
   window.open(u.href,'_blank','noopener');
@@ -1694,10 +1710,8 @@ function belowMode(){{
 function fit(el){{
   const g=tt.querySelector('.tt-s>svg');if(!g||!TT_BOX)return;
   const nw=+g.getAttribute('width'),nh=+g.getAttribute('height');
-  const svg=el.ownerSVGElement,sr=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal;
-  if(!(nw>0&&nh>0&&sr.width>0&&vb.width>0&&vb.height>0))return;
-  const box=Math.max(+el.getAttribute('width')*sr.width/vb.width,
-                     +el.getAttribute('height')*sr.height/vb.height);
+  const rect=el.getBoundingClientRect(),box=Math.max(rect.width,rect.height);
+  if(!(nw>0&&nh>0))return;
   const s=Math.max(TT_MIN,Math.min(1,TT_BOX*box/Math.max(nw,nh)));
   g.style.width=(nw*s).toFixed(1)+'px';
 }}
@@ -1705,12 +1719,8 @@ function pos(el){{
   fit(el);
   tt.style.left='0';tt.style.top='0';tt.style.visibility='hidden';tt.classList.add('vis');
   const wr=pw.getBoundingClientRect(),tr=tt.getBoundingClientRect();
-  const svg=el.ownerSVGElement,sr=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal;
-  const sx=sr.width/vb.width,sy=sr.height/vb.height;
-  const hx=+el.getAttribute('x'),hy=+el.getAttribute('y'),
-        hw=+el.getAttribute('width'),hh=+el.getAttribute('height');
-  const pl=sr.left+hx*sx-wr.left,pt=sr.top+hy*sy-wr.top,
-        pcx=pl+hw*sx/2,pb=pt+hh*sy;
+  const spot=el.getBoundingClientRect(),pt=spot.top-wr.top,
+        pcx=spot.left+spot.width/2-wr.left,pb=spot.bottom-wr.top;
   let l=pcx-tr.width/2,t=0,below=false;
   if(belowMode()){{
     /* Under the board -- and under the hint pill too when that sits in flow
