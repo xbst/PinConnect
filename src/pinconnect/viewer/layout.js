@@ -235,6 +235,95 @@ function improve(routes, board, clearance) {
   return layout;
 }
 
+// Spread neighboring bends without moving cards or reordering their ports.
+// Try progressively smaller displacements when a hotspot or leader blocks the
+// preferred lane. Sweeping both ways lets a tight group use space at either end.
+function spreadExits(routes, board, clearance) {
+  for (const side of sides) {
+    const bank = routes.filter(r => r.side === side)
+      .sort((a, b) => a.lane - b.lane || a.item.index - b.item.index);
+    const limit = span(board, side);
+    const normal = horizontal(side) ? "y" : "x";
+    for (let pass = 0; pass < 6; pass++) {
+      let changed = false;
+      for (let k = 0; k < bank.length; k++) {
+        const i = pass % 2 ? bank.length - 1 - k : k;
+        const r = bank[i];
+        if (Math.abs(r.source[normal] - r.exit[normal]) <= epsilon) continue;
+        const lo = i ? bank[i - 1].lane + clearance : 0;
+        const hi = i + 1 < bank.length ? bank[i + 1].lane - clearance : limit;
+        const target = lo <= hi ? clamp(r.lane, lo, hi) : clamp((lo + hi) / 2, 0, limit);
+        if (Math.abs(target - r.lane) < epsilon) continue;
+        const cost = conflicts(r, routes, 0);
+        for (const fraction of [1, 0.5, 0.25, 0.125]) {
+          const lane = r.lane + (target - r.lane) * fraction;
+          const trial = {...r, lane, exit: point(side, lane, edge(board, side))};
+          if (compare(conflicts(trial, routes, 0), cost) > 0) continue;
+          routes[r.item.index] = bank[i] = trial;
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) break;
+    }
+  }
+}
+
+// Two convex shapes are separated if their projections onto an edge normal
+// are disjoint. This also works for a segment or a point against a triangle.
+function separated(a, b, clearance) {
+  for (const shape of [a, b]) {
+    for (let i = 0; i < shape.length; i++) {
+      const p = shape[i], q = shape[(i + 1) % shape.length];
+      const nx = p.y - q.y, ny = q.x - p.x;
+      const project = v => nx * (v.x - p.x) + ny * (v.y - p.y);
+      const u = a.map(project), v = b.map(project);
+      const margin = clearance * Math.hypot(nx, ny);
+      if (Math.max(...u) + margin < Math.min(...v) || Math.max(...v) + margin < Math.min(...u)) return true;
+    }
+  }
+  return false;
+}
+
+function toward(p, q, t) {
+  return {x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t};
+}
+
+// A quadratic stays in the triangle of its endpoints and control point.
+// Reserve that region against other leaders, their bends and the hotspots.
+// Cards lie outside the enclosing frame, so the triangle cannot enter a card.
+function drawLeaders(routes, placements, board, stroke, reference) {
+  const coord = p => p.x + "," + p.y;
+  const obstacles = [];
+  for (const r of routes) {
+    const {x, y, width, height} = r.item.hotspot;
+    obstacles.push({owner: r, shape: [r.source, r.exit]},
+      {owner: r, shape: [r.exit, placements[r.item.index].port]},
+      {owner: r, shape: [{x, y}, {x: x + width, y}, {x: x + width, y: y + height}, {x, y: y + height}]});
+  }
+  return routes.map(r => {
+    const {source, exit, side} = r, port = placements[r.item.index].port;
+    const start = "M" + coord(source), end = "L" + coord(port);
+    if (!turn(source, exit, port)) return start + end;
+    if (reference) return start + "L" + coord(exit) + end;
+    const normal = horizontal(side) ? "y" : "x";
+    const inside = Math.abs(source[normal] - exit[normal]);
+    const outside = Math.abs(port[normal] - exit[normal]);
+    // Use the same depth on either side of the board edge. Adjacent bends
+    // then fan out smoothly even when their leaders approach at different angles.
+    let depth = Math.min(Math.min(board.width, board.height) / 5, 0.8 * inside, 0.8 * outside);
+    for (let attempt = 0; attempt < 8 && depth > epsilon; attempt++, depth /= 2) {
+      const from = toward(exit, source, depth / inside), to = toward(exit, port, depth / outside);
+      const shape = [from, exit, to];
+      if (obstacles.every(o => o.owner === r || separated(shape, o.shape, stroke))) {
+        obstacles.push({owner: r, shape});
+        return start + "L" + coord(from) + "Q" + coord(exit) + " " + coord(to) + end;
+      }
+    }
+    return start + "L" + coord(exit) + end;
+  });
+}
+
 /**
  * Lay out {id, hotspot, card} records in input order. Give the image's pixel
  * width/height, a uniform scale in world units per pixel, normalized hotspot
@@ -243,7 +332,8 @@ function improve(routes, board, clearance) {
  *
  * Use bounds as the full-scene SVG viewBox. Place the image in board, and the
  * title in title. Each byId[id] contains its projected hotspot, card rectangle,
- * side, board-edge exit and ordered points from hotspot to card. All rectangles
+ * side, routing waypoints (points and exit), and SVG path data (path) for
+ * drawing, highlighting, and exporting the rounded leader. All rectangles
  * use their top-left origin. Fitting or panning the camera needs no new layout.
  */
 export function layoutDiagram({board: image, scale = 1, connectors, title = {width: 0, height: 0},
@@ -265,6 +355,8 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
   });
   const stroke = dimension(strokeWidth, "stroke width");
   const layout = reference ? place(routes, board) : improve(routes, board, 2 * stroke);
+  if (!reference) spreadExits(routes, board, Math.max(3 * gap, 2 * stroke));
+  const paths = drawLeaders(routes, layout.placements, board, stroke, reference);
   const byId = Object.create(null);
   let x1 = 0, y1 = 0, x2 = board.width, y2 = board.height;
   for (const r of routes) {
@@ -273,7 +365,7 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
     y1 = Math.min(y1, card.y);
     x2 = Math.max(x2, card.x + card.width);
     y2 = Math.max(y2, card.y + card.height);
-    byId[r.item.id] = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit,
+    byId[r.item.id] = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path: paths[r.item.index],
       points: distance(r.source, r.exit) === 0 ? [r.source, port] : [r.source, r.exit, port]};
   }
   const width = dimension(title.width, "title width"), height = dimension(title.height, "title height");
