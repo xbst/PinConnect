@@ -1,0 +1,88 @@
+#diagram-pane { display: none; }
+/* A pinned floating tooltip can reach the toolbar on a narrow board. */
+[data-view="classic"] .bd-btns { z-index: 1001; }
+.bd-btns #view-switch {
+  width: auto;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+[data-view="diagram"], [data-view="diagram"] body {
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+[data-view="diagram"] .bd {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+[data-view="diagram"] :is(.pw, .tt.panel, .bd > .bb, #sb, #sb-btn) { display: none; }
+[data-view="diagram"] .bd-btns {
+  position: static;
+  justify-content: flex-end;
+  flex: none;
+  margin: 8px 10px 0;
+}
+[data-view="diagram"] #diagram-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+#diagram-scene {
+  display: block;
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  font-family: var(--ui-font);
+  fill: var(--text);
+}
+.diagram-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  column-gap: 18px;
+  padding: 6px 12px 10px;
+  font-size: 14px;
+  color: var(--desc-color);
+}
+.diagram-footer a { color: inherit; font-size: 12px; }
+.dg-card, .dg-spot, .dg-choice { cursor: pointer; }
+.dg-leader {
+  fill: none;
+  stroke: var(--line-color);
+  stroke-width: 2;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.dg-spot { fill: var(--hs-hover); stroke: var(--hs-stroke); stroke-width: 2; }
+.dg-frame { fill: var(--tip-bg); stroke: var(--tip-border); stroke-width: 1.5; }
+.dg-title, .dg-name, .dg-group-name, .dg-choice-label { fill: var(--text); }
+.dg-meta { fill: var(--type-color); }
+.dg-prose { fill: var(--desc-color); }
+.dg-symbol { color: var(--label-color); }
+.dg-rule { stroke: var(--divider); }
+.dg-spot.traced { fill: var(--hs-active); }
+.dg-spot.traced, .dg-leader.traced, .dg-card.traced .dg-frame {
+  stroke: var(--hs-stroke);
+  stroke-width: 5;
+}
+.dg-option { fill: var(--tip-bg); stroke: var(--tip-border); }
+.dg-choice[aria-pressed="true"] .dg-option { fill: var(--hs-hover); stroke: var(--hs-stroke); }
+.dg-ring { fill: var(--tip-bg); stroke: var(--type-color); }
+.dg-dot { fill: var(--hs-stroke); visibility: hidden; }
+.dg-choice[aria-pressed="true"] .dg-dot { visibility: visible; }
+.dg-choice.preview .dg-option { stroke: var(--hs-stroke); stroke-dasharray: 4 2; stroke-width: 2; }
+.dg-surface:focus-visible, .dg-spot:focus-visible, .dg-choice:focus-visible .dg-option {
+  stroke: var(--text);
+  stroke-width: 3;
+  stroke-dasharray: 6 3;
+}
+.dg-drawing.pc-dim [data-pin]:not(.pc-on) { opacity: .3; }

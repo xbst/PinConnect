@@ -97,7 +97,7 @@ def _render(args: argparse.Namespace) -> None:
     theme_name = args.theme or board.theme
     try:
         theme = load_theme(theme_name, config_path, board.theme_dir)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     for warning in theme.warnings:

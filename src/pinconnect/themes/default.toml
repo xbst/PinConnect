@@ -32,6 +32,8 @@ name = "Default"
 # a collapsed 240px sidebar that sits beside the image at all widths.
 #
 # [behavior]
+# default_view             = "classic" # "diagram" opens the all-connectors diagram
+# view_switch_button       = false   # switch between classic and diagram on the page
 # sidebar_default_open     = false   # start with the connector list shown
 # sidebar_max_width        = 340     # max sidebar width in px; panel sizes to content up to this (and 40vw)
 # sidebar_responsive_stack = false   # below the breakpoint, list moves below the image

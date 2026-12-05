@@ -42,7 +42,7 @@ def _payload_members() -> list[tuple[str, Path]]:
         if not path.is_file():
             continue
         rel = path.relative_to(_PKG)
-        viewer_asset = rel.parent == Path("viewer") and rel.suffix == ".js"
+        viewer_asset = rel.parent == Path("viewer") and rel.suffix in (".js", ".css")
         if rel.suffix not in (".py", ".toml") and not viewer_asset:
             continue
         # Skip caches, the designer (its bridge is added above, and the rest is
