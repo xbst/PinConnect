@@ -289,11 +289,12 @@ function toward(p, q, t) {
   return {x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t};
 }
 
+const coord = p => p.x + "," + p.y;
+
 // A quadratic stays in the triangle of its endpoints and control point.
 // Reserve that region against other leaders, their bends and the hotspots.
 // Cards lie outside the enclosing frame, so the triangle cannot enter a card.
-function drawLeaders(routes, placements, board, stroke, reference) {
-  const coord = p => p.x + "," + p.y;
+function leaderPrefixes(routes, placements, board, stroke, reference) {
   const obstacles = [];
   for (const r of routes) {
     const {x, y, width, height} = r.item.hotspot;
@@ -303,9 +304,11 @@ function drawLeaders(routes, placements, board, stroke, reference) {
   }
   return routes.map(r => {
     const {source, exit, side} = r, port = placements[r.item.index].port;
-    const start = "M" + coord(source), end = "L" + coord(port);
-    if (!turn(source, exit, port)) return start + end;
-    if (reference) return start + "L" + coord(exit) + end;
+    const start = "M" + coord(source);
+    // Keep the prefix separately so a bundle can replace only the straight tail.
+    const angular = {prefix: start + "L" + coord(exit), tail: exit};
+    if (!turn(source, exit, port)) return {prefix: start, tail: source};
+    if (reference) return angular;
     const normal = horizontal(side) ? "y" : "x";
     const inside = Math.abs(source[normal] - exit[normal]);
     const outside = Math.abs(port[normal] - exit[normal]);
@@ -317,33 +320,125 @@ function drawLeaders(routes, placements, board, stroke, reference) {
       const shape = [from, exit, to];
       if (obstacles.every(o => o.owner === r || separated(shape, o.shape, stroke))) {
         obstacles.push({owner: r, shape});
-        return start + "L" + coord(from) + "Q" + coord(exit) + " " + coord(to) + end;
+        return {prefix: start + "L" + coord(from) + "Q" + coord(exit) + " " + coord(to), tail: to};
       }
     }
-    return start + "L" + coord(exit) + end;
+    return angular;
   });
+}
+
+function nearby(a, b, side) {
+  if (!a.item.type || a.item.type !== b.item.type || !Number.isFinite(a.item.orientation)
+      || a.item.orientation !== b.item.orientation) return false;
+  // Measure physical separation in connector footprints. The exits must also
+  // be neighbors at that scale, even if the optimizer has displaced a lane.
+  const p = a.item.hotspot, q = b.item.hotspot;
+  const footprint = (Math.hypot(p.width, p.height) + Math.hypot(q.width, q.height)) / 2;
+  const centers = Math.hypot(p.x - q.x + (p.width - q.width) / 2,
+    p.y - q.y + (p.height - q.height) / 2);
+  const cardGap = along(b.card, side) - along(a.card, side) - span(a.card, side);
+  return centers > epsilon && centers <= 1.6 * footprint && b.lane - a.lane <= 2 * footprint
+    && cardGap <= Math.max(gap, Math.min(span(a.card, side), span(b.card, side)) / 4) + epsilon;
+}
+
+// Work only in the open space beyond every board-edge bend. At that depth
+// all exits and ports are connected by ordered straight tails. Adjacent tails
+// bound a convex strip in their own bank's trapezoid. Keeping both forks
+// inside it cannot introduce a crossing, a hotspot hit or a card intersection.
+function tryBundle(run, cut, side, stroke) {
+  const normal = horizontal(side) ? "y" : "x";
+  const atCut = run.map(r => toward(r.exit, r.port, (cut - r.exit[normal]) / (r.port[normal] - r.exit[normal])));
+  const last = run.length - 1;
+  const near = toward(atCut[0], atCut[last], 0.5);
+  const far = toward(run[0].port, run[last].port, 0.5);
+  const join = toward(near, far, 0.22), split = toward(near, far, 0.72);
+  // Start each branch tangent to the original tail. The controls have the
+  // same depth and preserve lateral order, so the curves meet only at join.
+  const controls = atCut.map((p, i) => toward(p, run[i].port, 0.08));
+  const shared = distance(join, split);
+  let saved = -shared;
+  for (let i = 0; i < run.length; i++) {
+    // Keep distinct source branches and a meaningful shared run. Count the
+    // trunk just once when comparing ink with the replaced straight tails.
+    if (i && along(atCut[i], side) - along(atCut[i - 1], side) < 2 * stroke + epsilon) return;
+    const port = run[i].port;
+    // The two control-polygon legs upper-bound the length of the quadratic.
+    saved += distance(controls[i], port) - distance(controls[i], join) - distance(split, port);
+  }
+  if (saved > Math.max(gap, 4 * stroke)) return {atCut, controls, join, split};
+}
+
+function visibleLeaders(routes, byId, board, stroke, bundle) {
+  const segments = [], junctions = [];
+  const add = (members, path) => segments.push({members, path}) - 1;
+  for (const side of sides) {
+    const bank = routes.filter(r => r.side === side).sort((a, b) => a.lane - b.lane || a.item.index - b.item.index);
+    if (!bank.length) continue;
+    const normal = horizontal(side) ? "y" : "x";
+    const outer = side === "top" || side === "left" ? Math.min : Math.max;
+    // Include bends on the adjacent banks which may project beyond this edge.
+    const cut = routes.reduce((v, r) => outer(v, r.tail[normal]), edge(board, side));
+    const room = Math.abs(bank[0].port[normal] - edge(board, side))
+      - Math.abs(cut - edge(board, side));
+    for (let i = 0; i < bank.length;) {
+      let end = i + 1, candidate;
+      if (bundle && room > 2 * gap) {
+        // Limit fan size so the order of branches remains apparent at each end.
+        while (end < Math.min(i + 4, bank.length) && nearby(bank[end - 1], bank[end], side)) end++;
+        while (end > i + 1) {
+          candidate = tryBundle(bank.slice(i, end), cut, side, stroke);
+          if (candidate) break;
+          end--;
+        }
+      }
+      if (candidate) {
+        const {join, split, atCut, controls} = candidate;
+        const members = bank.slice(i, end).map(r => r.item.id);
+        const trunk = add(members, "M" + coord(join) + "L" + coord(split));
+        junctions.push({...join, trunk}, {...split, trunk});
+        for (let j = i; j < end; j++) {
+          const r = bank[j], row = byId[r.item.id], entry = atCut[j - i];
+          const prefix = r.prefix + (distance(r.tail, entry) > epsilon ? "L" + coord(entry) : "");
+          const from = prefix + "Q" + coord(controls[j - i]) + " " + coord(join);
+          const to = "L" + coord(r.port);
+          row.segments = [add([r.item.id], from), trunk, add([r.item.id], "M" + coord(split) + to)];
+          row.path = from + "L" + coord(split) + to;
+          if (distance(r.exit, entry) > epsilon) row.points.splice(-1, 0, entry);
+          row.points.splice(-1, 0, join, split);
+        }
+      } else {
+        const id = bank[i].item.id, row = byId[id];
+        row.segments = [add([id], row.path)];
+      }
+      i = end;
+    }
+  }
+  return {segments, junctions};
 }
 
 /**
  * Lay out {id, hotspot, card} records in input order. Give the image's pixel
  * width/height, a uniform scale in world units per pixel, normalized hotspot
  * corners {x1,y1,x2,y2}, and measured {width,height} for each card and title.
- * The optional reference mode uses nearest edges and centered exits.
+ * Supply type and normalized orientation to allow bundling, or use bundle:false
+ * for the individual optimized routes. Reference mode uses nearest edges alone.
  *
  * Use bounds as the full-scene SVG viewBox. Place the image in board, and the
  * title in title. Each byId[id] contains its projected hotspot, card rectangle,
  * side, routing waypoints (points and exit), and SVG path data (path) for
- * drawing, highlighting, and exporting the rounded leader. All rectangles
+ * highlighting. Draw each scene.segments entry once. Its members are connector
+ * IDs. byId[id].segments indexes them in source-to-card order. Each junction
+ * gives the world point and the index of its shared trunk. All rectangles
  * use their top-left origin. Fitting or panning the camera needs no new layout.
  */
 export function layoutDiagram({board: image, scale = 1, connectors, title = {width: 0, height: 0},
-  strokeWidth = 2}, {reference = false} = {}) {
+  strokeWidth = 2}, {reference = false, bundle = true} = {}) {
   dimension(scale, "scale", Number.MIN_VALUE);
   const board = {x: 0, y: 0, scale,
     width: dimension(image.width, "image width", Number.MIN_VALUE) * scale,
     height: dimension(image.height, "image height", Number.MIN_VALUE) * scale};
   const ids = new Set();
-  const routes = connectors.map(({id, hotspot, card}, index) => {
+  const routes = connectors.map(({id, hotspot, card, type, orientation}, index) => {
     if (typeof id !== "string" || ids.has(id)) throw new TypeError("Expected unique string connector IDs");
     ids.add(id);
     dimension(card.width, "card width", Number.MIN_VALUE);
@@ -351,12 +446,12 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
     const box = project(hotspot, board);
     const depth = side => Math.abs(edge(board, side) - edge(box, side));
     const nearest = sides.reduce((a, b) => depth(b) < depth(a) ? b : a);
-    return route({id, index, hotspot: box, card, nearest}, nearest, 0.5, 0, board);
+    return route({id, index, hotspot: box, card, nearest, type, orientation}, nearest, 0.5, 0, board);
   });
   const stroke = dimension(strokeWidth, "stroke width");
   const layout = reference ? place(routes, board) : improve(routes, board, 2 * stroke);
   if (!reference) spreadExits(routes, board, Math.max(3 * gap, 2 * stroke));
-  const paths = drawLeaders(routes, layout.placements, board, stroke, reference);
+  const prefixes = leaderPrefixes(routes, layout.placements, board, stroke, reference);
   const byId = Object.create(null);
   let x1 = 0, y1 = 0, x2 = board.width, y2 = board.height;
   for (const r of routes) {
@@ -365,7 +460,8 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
     y1 = Math.min(y1, card.y);
     x2 = Math.max(x2, card.x + card.width);
     y2 = Math.max(y2, card.y + card.height);
-    byId[r.item.id] = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path: paths[r.item.index],
+    Object.assign(r, prefixes[r.item.index], {card, port});
+    byId[r.item.id] = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path: r.prefix + "L" + coord(port),
       points: distance(r.source, r.exit) === 0 ? [r.source, port] : [r.source, r.exit, port]};
   }
   const width = dimension(title.width, "title width"), height = dimension(title.height, "title height");
@@ -373,6 +469,7 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
   x1 = Math.min(x1, heading.x);
   x2 = Math.max(x2, heading.x + width);
   const pad = gap + stroke / 2;
-  return {board, title: heading, byId, bounds: {x: x1 - pad, y: heading.y - pad,
+  const leaders = visibleLeaders(routes, byId, board, stroke, bundle && !reference);
+  return {board, title: heading, byId, ...leaders, bounds: {x: x1 - pad, y: heading.y - pad,
     width: x2 - x1 + 2 * pad, height: y2 - heading.y + 2 * pad}};
 }
