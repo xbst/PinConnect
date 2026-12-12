@@ -307,6 +307,10 @@ function createDiagram(svg, records, image) {
     const focus = document.activeElement;
     const focusId = focus?.closest(".dg-card,.dg-spot")?.dataset.id;
     previewChoice(null);
+    // A font refresh can run at any Fit or reading scale. Chrome rounds
+    // nested SVG text bounds at that scale. Measure at one scene unit per
+    // CSS pixel, then let camera.resize() reapply the current view below.
+    svg.removeAttribute("viewBox");
     svg.replaceChildren();
     nodes = new Map();
     world = element(svg, "g", {class: "dg-world"});

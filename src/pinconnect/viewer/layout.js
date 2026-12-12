@@ -8,6 +8,9 @@ const along = (p, side) => horizontal(side) ? p.x : p.y;
 const span = (box, side) => horizontal(side) ? box.width : box.height;
 const point = (side, alongEdge, normal) => horizontal(side)
   ? {x: alongEdge, y: normal} : {x: normal, y: alongEdge};
+const adjacent = side => horizontal(side) ? ["left", "right"] : ["top", "bottom"];
+const outward = side => side === "left" || side === "top" ? -1 : 1;
+const thickness = (box, side) => horizontal(side) ? box.height : box.width;
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
 
 function edge(box, side) {
@@ -73,49 +76,25 @@ function pack(bank) {
   return offsets;
 }
 
-// The inner card edges form an enclosing frame. Each bank faces a disjoint
-// trapezoid between that frame and the photo. Matching exits and ports in
-// sorted order keeps every exterior segment inside its own bank's trapezoid.
-function place(routes, board) {
-  const inner = {top: -2 * gap, left: -2 * gap, right: board.width + 2 * gap,
-    bottom: board.height + 2 * gap};
-  const frame = {...inner};
-  const banks = {top: [], right: [], bottom: [], left: []};
-  for (const r of routes) banks[r.side].push(r);
-  const offsets = {};
+// A conservative seed for tangled or coincident sources. Constrain all
+// overhangs inside a common frame, so sorted ports and exits bound four
+// disjoint trapezoids. Compact placement can then release corners safely.
+function framed(routes, options) {
+  const {board} = options;
+  const depths = {top: 2 * gap, right: 2 * gap, bottom: 2 * gap, left: 2 * gap};
+  const starts = [];
   for (const side of sides) {
-    const bank = banks[side];
-    if (!bank.length) continue;
-    const pos = offsets[side] = pack(bank);
-    const last = bank.length - 1, size = bank[last].item.card;
-    if (horizontal(side)) {
-      frame.left = Math.min(frame.left, pos[0] - gap);
-      frame.right = Math.max(frame.right, pos[last] + size.width + gap);
-    } else {
-      frame.top = Math.min(frame.top, pos[0] - gap);
-      frame.bottom = Math.max(frame.bottom, pos[last] + size.height + gap);
+    const bank = routes.filter(r => r.side === side);
+    const positions = pack(bank);
+    const [before, after] = adjacent(side);
+    for (const [i, {item}] of bank.entries()) {
+      const pos = starts[item.index] = positions[i];
+      depths[before] = Math.max(depths[before], gap - pos);
+      depths[after] = Math.max(depths[after], pos + span(item.card, side) + gap - span(board, side));
     }
   }
-  const placements = new Array(routes.length);
-  let bends = 0, length = 0;
-  for (const side of sides) {
-    banks[side].forEach((r, i) => {
-      const {width, height} = r.item.card, pos = offsets[side][i];
-      // A lone grid fully within the photo's span cannot meet an adjacent
-      // bank or its links. Keep its facing edge close even if a row overhangs.
-      const direct = r.item.cells && banks[side].length === 1
-        && pos >= gap && pos + span(r.item.card, side) <= span(board, side) - gap;
-      const face = direct ? inner[side] : frame[side];
-      const port = point(side, pos + span(r.item.card, side) / 2, face);
-      const origin = point(side, pos, face);
-      if (side === "left") origin.x -= width;
-      if (side === "top") origin.y -= height;
-      placements[r.item.index] = {card: {...origin, width, height}, port};
-      bends += turn(r.source, r.exit, port) !== 0 ? 1 : 0;
-      length += distance(r.source, r.exit) + distance(r.exit, port);
-    });
-  }
-  return {placements, bends, length};
+  const placements = routes.map((r, i) => destination(r, starts[i], depths[r.side], board));
+  return evaluate(routes, placements, options);
 }
 
 // Signed side of a line, with tolerance expressed in world distance.
@@ -125,8 +104,7 @@ function turn(a, b, c) {
   return Math.abs(cross) <= epsilon * (Math.abs(dx) + Math.abs(dy)) ? 0 : Math.sign(cross);
 }
 
-// Exterior segments cannot cross other banks, cards, or each other. All
-// possible leader conflicts (including coincident edge exits) are on the photo.
+// Classify intersections, allowing only a shared starting point.
 function conflict(a, b) {
   const p = a.source, q = a.exit, r = b.source, s = b.exit;
   const spanX = Math.min(Math.max(p.x, q.x), Math.max(r.x, s.x))
@@ -142,12 +120,12 @@ function conflict(a, b) {
   return 1; // crossing or ambiguous point contact
 }
 
-// Clip the source-to-edge segment against the open interior of a hotspot.
-function enters({source, exit}, box) {
+// Clip a segment against an open rectangle.
+function enters({source, exit}, box, margin = 0) {
   let lo = 0, hi = 1;
   for (const [axis, size] of [["x", "width"], ["y", "height"]]) {
     const start = source[axis], delta = exit[axis] - start;
-    const min = box[axis] + epsilon, max = box[axis] + box[size] - epsilon;
+    const min = box[axis] - margin + epsilon, max = box[axis] + box[size] + margin - epsilon;
     if (min >= max) return false;
     if (Math.abs(delta) <= epsilon) {
       if (start < min || start > max) return false;
@@ -161,21 +139,24 @@ function enters({source, exit}, box) {
   return true;
 }
 
+// A narrow channel may be the only way out. Prefer clearance to
+// brushing an outline, and brushing it to running along the border.
 function conflicts(r, routes, clearance) {
-  let crossings = 0, overlaps = 0, crowdedExits = 0, hits = 0;
+  let crossings = 0, overlaps = 0, crowdedExits = 0, hits = 0, grazes = 0;
   for (const other of routes) {
     if (r.item === other.item) continue;
     const kind = conflict(r, other);
     if (kind === 1) crossings++;
     if (kind === 2) overlaps++;
     if (r.side === other.side && Math.abs(r.lane - other.lane) < clearance) crowdedExits++;
-    if (enters(r, other.item.hotspot)) hits++;
+    if (enters(r, other.item.hotspot, 1.5)) {
+      if (enters(r, other.item.hotspot)) hits++;
+      else grazes += enters(r, other.item.hotspot, 0.001) ? 2 : 1;
+    }
   }
-  return [crossings, overlaps, crowdedExits, hits];
+  return [crossings, overlaps, hits, grazes, crowdedExits];
 }
 
-// The local conflict score is a prefix of the full score (which ends in total
-// bends and length). Repacking cannot affect conflicts between untouched paths.
 function compare(a, b) {
   for (let i = 0; i < a.length; i++) {
     if (Math.abs(a[i] - b[i]) > epsilon) return a[i] - b[i];
@@ -198,55 +179,54 @@ function aimedAtPort(r, port, board) {
 function sideDistance(item, board, side) {
   const depth = Math.abs(edge(board, side) - edge(item.hotspot, side));
   if (!item.cells) return depth;
-  return depth + (horizontal(side) ? item.hotspot.height : item.hotspot.width) / 2;
+  return depth + thickness(item.hotspot, side) / 2;
 }
 
-function improve(routes, board, clearance) {
-  let layout = place(routes, board);
-  // Bound both the number of sweeps and the repair budget on very large boards.
-  // Work on the most tangled paths first. Equal scores keep the earlier route.
+function nearby(item, board, side) {
+  // Keep a two-dimensional array alongside its close edge when the
+  // alternative would send the grid around a more distant corner.
+  const nearest = item.nearest;
+  const close = s => Math.abs(edge(board, s) - edge(item.hotspot, s)) <= thickness(item.hotspot, s) / 2;
+  if (item.cells?.length > 1 && item.cells[0].length > 1 && close(nearest) && !close(side)) return false;
+  return sideDistance(item, board, side) <= sideDistance(item, board, item.nearest)
+    + Math.min(board.width, board.height) / 3;
+}
+
+// Route on the photo before choosing overhangs. Only this leg can enter
+// a hotspot. Try a few ports and exits on each nearby edge, resolving
+// the most tangled links first and keeping the first equally good choice.
+function alternatives(item, side, board) {
+  const depth = Math.abs(edge(board, side) - edge(item.hotspot, side));
+  const step = Math.max(gap, depth / 3);
+  const result = [];
+  for (const fraction of [0.5, 0, 1]) {
+    for (const offset of [0, -gap, gap, -step, step, -depth, depth]) {
+      result.push(route(item, side, fraction, offset, board));
+    }
+  }
+  return result;
+}
+
+function escapeRoutes(routes, board, clearance) {
   for (let pass = 0; pass < 2; pass++) {
-    let changed = false;
     const priority = routes.map((r, i) => ({i, cost: conflicts(r, routes, clearance)}))
       .sort((a, b) => compare(b.cost, a.cost) || a.i - b.i).slice(0, 64);
     for (const {i} of priority) {
-      const original = routes[i], item = original.item;
-      let best = original;
-      let cost = [...conflicts(original, routes, clearance), layout.bends, layout.length];
-      const consider = candidate => {
-        const local = conflicts(candidate, routes, clearance);
-        if (compare(local, cost) > 0) return;
-        routes[i] = candidate;
-        const attempt = place(routes, board);
-        const score = [...local, attempt.bends, attempt.length];
-        if (compare(score, cost) < 0) {
-          best = candidate;
-          layout = attempt;
-          cost = score;
-        }
-        routes[i] = best;
-      };
-      consider(aimedAtPort(best, layout.placements[i].port, board));
-      const limit = sideDistance(item, board, item.nearest) + Math.min(board.width, board.height) / 3;
+      const {item} = routes[i];
+      const score = r => [...conflicts(r, routes, clearance),
+        sideDistance(item, board, r.side), distance(r.source, r.exit)];
+      let cost = score(routes[i]);
       for (const side of sides) {
-        if (side !== original.side && sideDistance(item, board, side) > limit) continue;
-        const depth = Math.abs(edge(board, side) - edge(item.hotspot, side));
-        // Moving the exit past a neighboring exit also exchanges their card order.
-        const step = Math.max(gap, depth / 3);
-        for (const fraction of [0.5, 0, 1]) {
-          for (const offset of [0, -gap, gap, -step, step, -depth, depth]) {
-            consider(route(item, side, fraction, offset, board));
-          }
+        if (!nearby(item, board, side)) continue;
+        for (const r of alternatives(item, side, board)) {
+          const next = score(r);
+          if (compare(next, cost) >= 0) continue;
+          cost = next;
+          routes[i] = r;
         }
       }
-      // Try a straight shot to the current port. Repack and rescore since the
-      // projected exit may move the card or change its neighbors.
-      consider(aimedAtPort(best, layout.placements[i].port, board));
-      changed ||= best !== original;
     }
-    if (!changed) break;
   }
-  return layout;
 }
 
 // Spread neighboring bends without moving cards or reordering their ports.
@@ -283,6 +263,276 @@ function spreadExits(routes, board, clearance) {
   }
 }
 
+// Use the closest point on the facing edge, leaving room for the
+// rounded card corners and keeping the connection clear of the ends.
+function destination(r, start, depth, board) {
+  const {item, side, lane} = r;
+  const face = edge(board, side) + outward(side) * depth;
+  const size = span(item.card, side);
+  const inset = Math.min(2 * gap, size / 4);
+  const port = point(side, clamp(lane, start + inset, start + size - inset), face);
+  const origin = point(side, start, face - (outward(side) < 0 ? thickness(item.card, side) : 0));
+  return {card: {...item.card, ...origin}, port};
+}
+
+function overlaps(a, b) {
+  return a.x < b.x + b.width + gap - epsilon && b.x < a.x + a.width + gap - epsilon
+    && a.y < b.y + b.height + gap - epsilon && b.y < a.y + a.height + gap - epsilon;
+}
+
+// Score the same padded, titled scene that Fit consumes. A long, narrow
+// rectangle wastes screen space even when its area looks inexpensive.
+function evaluate(routes, placements, {board, size, stroke}) {
+  let x1 = 0, y1 = 0, x2 = board.width, y2 = board.height;
+  let length = 0, bends = 0, space = 0;
+  for (const r of routes) {
+    const {card, port} = placements[r.item.index];
+    x1 = Math.min(x1, card.x);
+    y1 = Math.min(y1, card.y);
+    x2 = Math.max(x2, card.x + card.width);
+    y2 = Math.max(y2, card.y + card.height);
+    space += Math.abs((horizontal(r.side) ? port.y : port.x) - edge(board, r.side));
+    length += distance(r.source, r.exit) + distance(r.exit, port);
+    if (turn(r.source, r.exit, port)) bends++;
+  }
+  const {width, height} = size, pad = gap + stroke / 2;
+  const heading = {x: (board.width - width) / 2, y: y1 - (height ? gap : 0) - height, width, height};
+  x1 = Math.min(x1, heading.x);
+  x2 = Math.max(x2, heading.x + width);
+  const bounds = {x: x1 - pad, y: heading.y - pad, width: x2 - x1 + 2 * pad,
+    height: y2 - heading.y + 2 * pad};
+  // Convert linear costs to area units. Charge twice as much for empty
+  // clearance as for link length, and one gutter per change of direction.
+  const long = Math.max(bounds.width, bounds.height);
+  const cost = bounds.width * bounds.height + long * long * 0.12
+    + long * (2 * space + length + bends * gap) / 20;
+  return {routes, placements, bounds, heading, cost};
+}
+
+// Check the exterior leg against the entire scene, including legs from
+// adjacent sides. On-board conflicts are checked before trying a new exit.
+function clear(layout, stroke, moved) {
+  const {routes, placements} = layout;
+  const legs = routes.map((r, i) => ({source: r.exit, exit: placements[i].port}));
+  for (let i = 0; i < routes.length; i++) {
+    if (moved !== undefined && i !== moved) continue;
+    const a = placements[i].card;
+    for (let j = 0; j < (moved === undefined ? i : routes.length); j++) {
+      if (i === j) continue;
+      const b = placements[j].card;
+      if (overlaps(a, b) || enters(legs[i], b, stroke) || enters(legs[j], a, stroke)
+          || conflict(legs[i], legs[j]) || conflict(legs[i], routes[j]) || conflict(legs[j], routes[i])) return false;
+    }
+  }
+  return true;
+}
+
+// Fit a row within an interval while staying near its projected positions.
+// Split unavoidable overhang between adjacent edges. A staggered end item
+// in a second row needs a clear lane through the first one.
+function fitBank(bank, extra, bias, starts) {
+  const {rows, side, positions, extent, limit} = bank;
+  let lo = -gap, hi = limit + gap, total = extent;
+  if (extra?.side === side) {
+    const size = span(extra.item.card, side);
+    starts[extra.item.index] = (limit - size) / 2;
+    if (extra === rows[0]) lo = extra.lane + gap;
+    else hi = extra.lane - gap;
+    total -= size + gap;
+    bias = extra === rows[0] ? 0 : 1;
+  }
+  const excess = Math.max(0, total - (hi - lo));
+  lo -= excess * bias;
+  hi += excess * (1 - bias);
+  for (const [i, r] of rows.entries()) {
+    if (r === extra) continue;
+    const start = starts[r.item.index] = clamp(positions[i], lo, hi - total);
+    const step = span(r.item.card, side) + gap;
+    lo = start + step;
+    total -= step;
+  }
+}
+
+// Let either axis take a contested corner. Overhangs at uncontested
+// corners never push the neighboring bank away from the photo.
+function arrange(routes, options, best) {
+  const {board, stroke} = options;
+  const banks = {};
+  for (const side of sides) {
+    const rows = routes.filter(r => r.side === side);
+    const positions = pack(rows);
+    const extent = rows.reduce((n, r) => n + span(r.item.card, side) + gap, -gap);
+    const depth = rows.reduce((n, r) => Math.max(n, thickness(r.item.card, side)), 0);
+    banks[side] = {side, rows, positions, extent, depth, limit: span(board, side)};
+  }
+
+  function attempt(extra, bias) {
+    const starts = [], extensions = {};
+    for (const side of sides) {
+      const [a, b] = adjacent(side);
+      const ratio = banks[a].depth / (banks[a].depth + banks[b].depth || 1);
+      fitBank(banks[side], extra, bias ?? ratio, starts);
+      const over = extensions[side] = {[a]: 0, [b]: 0};
+      for (const {item} of banks[side].rows) {
+        const start = starts[item.index];
+        over[a] = Math.max(over[a], -start);
+        over[b] = Math.max(over[b], start + span(item.card, side) - banks[side].limit);
+      }
+    }
+    const setback = extra ? gap + banks[extra.side].rows.reduce((depth, r) =>
+      r === extra ? depth : Math.max(depth, thickness(r.item.card, r.side)), 0) : 0;
+    const depths = {};
+    for (const priority of [true, false]) {
+      let shared = false;
+      for (const side of sides) {
+        depths[side] = 2 * gap;
+        for (const other of adjacent(side)) {
+          if (extensions[side][other] <= gap + epsilon || extensions[other][side] <= gap + epsilon) continue;
+          shared = true;
+          if (horizontal(side) !== priority) depths[side] = Math.max(depths[side], gap + extensions[other][side]);
+        }
+      }
+      const placements = routes.map((r, i) => destination(r, starts[i],
+        depths[r.side] + (r === extra ? setback : 0), board));
+      const layout = evaluate(routes, placements, options);
+      if (layout.cost < best.cost - epsilon && clear(layout, stroke)) best = layout;
+      if (!shared) break;
+    }
+  }
+
+  const long = Object.values(banks).filter(b => b.extent > b.limit + 2 * gap);
+  attempt(null, null);
+  if (long.length) {
+    for (const bias of [0, 1, 0.5]) attempt(null, bias);
+    for (const {rows} of long) {
+      if (rows.length < 2) continue;
+      attempt(rows[0], null);
+      attempt(rows[rows.length - 1], null);
+    }
+  }
+  return best;
+}
+
+// Try free space in the current row, beside the photo and behind a shorter
+// neighbor. A destination can move independently only if the complete link
+// still fits. Compare full scene bounds, not just the length of this link.
+function refine(best, item, side, options) {
+  const {board, stroke} = options, i = item.index;
+  const original = best.routes[i];
+  const here = best.placements[i];
+  const size = span(item.card, side);
+  const at = along(item.hotspot, side) + span(item.hotspot, side) / 2;
+  const limit = span(board, side);
+  const projected = at - size / 2;
+  const positions = new Set([projected, (limit - size) / 2, 0, limit - size]);
+  const depths = new Set([2 * gap]);
+  const farEdge = box => outward(side) * (edge(box, side) - edge(board, side));
+  if (side === original.side) {
+    positions.add(along(here.card, side));
+    depths.add(farEdge(here.card) - thickness(item.card, side));
+  }
+  const neighbors = best.placements.filter((_, j) => i !== j);
+  if (neighbors.length < 32) {
+    for (const {card} of neighbors) {
+      const far = farEdge(card);
+      if (far <= 0) continue;
+      positions.add(along(card, side) - size - gap);
+      positions.add(along(card, side) + span(card, side) + gap);
+      if (far > gap && far <= thickness(item.card, side) + 3 * gap) depths.add(far + gap);
+    }
+  }
+  const exits = [];
+  const clearance = Math.max(1.5 * gap, 2 * stroke);
+  let cost = conflicts(original, best.routes, clearance);
+  const candidate = r => {
+    const score = conflicts(r, best.routes, clearance);
+    if (score[4] === 0 && compare(score, cost) <= 0) return {r, score};
+  };
+  if (side === original.side) exits.push({r: original, score: cost});
+  const depth = Math.abs(edge(board, side) - edge(item.hotspot, side));
+  for (const fraction of [0.5, 0, 1]) {
+    for (const offset of [0, -gap, gap, -depth / 3, depth / 3, -gap / 4, gap / 4]) {
+      const exit = candidate(route(item, side, fraction, offset, board));
+      if (exit) exits.push(exit);
+    }
+  }
+  for (const d of depths) {
+    for (const start of positions) {
+      const box = destination({side, item, lane: at}, start, d, board);
+      if (neighbors.some(p => overlaps(p.card, box.card))) continue;
+      const consider = ({r, score}, p) => {
+        const order = compare(score, cost);
+        if (order > 0) return;
+        const routes = best.routes.slice(), placements = best.placements.slice();
+        routes[i] = r;
+        placements[i] = p;
+        const next = evaluate(routes, placements, options);
+        if (order === 0 && next.cost >= best.cost - epsilon) return;
+        if (clear(next, stroke, i)) {
+          best = next;
+          cost = score;
+        }
+      };
+      for (const fraction of [0.5, 0, 1]) {
+        const r = route(item, side, fraction, 0, board);
+        const p = destination(r, start, d, board);
+        const aimed = candidate(aimedAtPort(r, p.port, board));
+        if (aimed) consider(aimed, p);
+      }
+      for (const exit of exits) consider(exit, destination(exit.r, start, d, board));
+    }
+  }
+  return best;
+}
+
+function compact(seed, options) {
+  const {board, stroke} = options;
+  let best = arrange(seed.routes, options, seed);
+  // Limit the joint search on unusually large boards. Every bank still
+  // participates, and every link remains an obstacle for every trial.
+  const budget = Math.min(40, Math.floor(800 / Math.max(1, seed.routes.length)));
+  const largest = [...seed.routes].sort((a, b) => b.item.card.width * b.item.card.height -
+    a.item.card.width * a.item.card.height).slice(0, budget);
+  for (const {item} of largest) {
+    const i = item.index;
+    for (const side of sides) {
+      if (side === best.routes[i].side || !nearby(item, board, side)) continue;
+      const cost = conflicts(best.routes[i], best.routes, 2 * stroke);
+      let found = false;
+      for (const r of alternatives(item, side, board)) {
+        // Straight exits can leave different ends of an array free for
+        // a second row. Also try the first unobstructed oblique exit.
+        if (found && r.lane !== along(r.source, side)) continue;
+        const score = conflicts(r, best.routes, 2 * stroke);
+        const trial = best.routes.slice();
+        trial[i] = r;
+        if (compare(score, cost) > 0) {
+          // A corner exchange may free space that neither move could
+          // reach alone. Only consider a single obstructing route.
+          if (found || score[0] !== 1 || score[1] || score[2] || score[3]) continue;
+          const blocker = best.routes.find(p => p.item !== item && conflict(r, p));
+          const back = best.routes[i].side;
+          if (blocker.side !== side || !nearby(blocker.item, board, back)) continue;
+          const swap = alternatives(blocker.item, back, board).find(p =>
+            conflicts(p, trial, 2 * stroke).every(n => !n));
+          if (!swap) continue;
+          trial[blocker.item.index] = swap;
+        } else found = true;
+        best = arrange(trial, options, best);
+      }
+    }
+  }
+  for (const {item} of largest) {
+    for (const side of sides) {
+      if (side !== best.routes[item.index].side && nearby(item, board, side)) {
+        best = refine(best, item, side, options);
+      }
+    }
+  }
+  for (const {item} of largest) best = refine(best, item, best.routes[item.index].side, options);
+  return best;
+}
+
 // Two convex shapes are separated if their projections onto an edge normal
 // are disjoint. This also works for a segment or a point against a triangle.
 function separated(a, b, clearance) {
@@ -307,13 +557,13 @@ const coord = p => p.x + "," + p.y;
 
 // A quadratic stays in the triangle of its endpoints and control point.
 // Reserve that region against other leaders, their bends and the hotspots.
-// Include grid frames since a lone grid may sit closer than the other banks.
+// Every destination, including a single card, can block a rounded bend.
 function leaderPaths(routes, placements, board, stroke, reference) {
   const obstacles = [];
   for (const r of routes) {
     const {card, port} = placements[r.item.index];
     obstacles.push({owner: r, shape: [r.source, r.exit]}, {owner: r, shape: [r.exit, port]});
-    for (const {x, y, width, height} of r.item.cells ? [r.item.hotspot, card] : [r.item.hotspot]) {
+    for (const {x, y, width, height} of [r.item.hotspot, card]) {
       obstacles.push({owner: r, shape: [{x, y}, {x: x + width, y}, {x: x + width, y: y + height}, {x, y: y + height}]});
     }
   }
@@ -514,23 +764,25 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
     dimension(card.height, "card height", Number.MIN_VALUE);
     return {id, hotspot: project(hotspot, board), card, type, orientation, pinCount};
   });
-  const routes = placementItems(parts).map((item, index) => {
+  let routes = placementItems(parts).map((item, index) => {
     const depth = side => sideDistance(item, board, side);
     const nearest = sides.reduce((a, b) => depth(b) < depth(a) ? b : a);
     return route({...item, index, nearest}, nearest, 0.5, 0, board);
   });
   const stroke = dimension(strokeWidth, "stroke width");
-  const layout = reference ? place(routes, board) : improve(routes, board, 2 * stroke);
-  if (!reference) spreadExits(routes, board, Math.max(3 * gap, 2 * stroke));
+  const size = {width: dimension(title.width, "title width"), height: dimension(title.height, "title height")};
+  const options = {board, size, stroke};
+  if (!reference) {
+    escapeRoutes(routes, board, 2 * stroke);
+    spreadExits(routes, board, Math.max(3 * gap, 2 * stroke));
+  }
+  const seed = framed(routes, options);
+  const layout = reference ? seed : compact(seed, options);
+  routes = layout.routes;
   const paths = leaderPaths(routes, layout.placements, board, stroke, reference);
   const byId = Object.create(null), grids = [];
-  let x1 = 0, y1 = 0, x2 = board.width, y2 = board.height;
   for (const r of routes) {
     const {card, port} = layout.placements[r.item.index];
-    x1 = Math.min(x1, card.x);
-    y1 = Math.min(y1, card.y);
-    x2 = Math.max(x2, card.x + card.width);
-    y2 = Math.max(y2, card.y + card.height);
     const link = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path: paths[r.item.index],
       points: distance(r.source, r.exit) === 0 ? [r.source, port] : [r.source, r.exit, port]};
     if (r.item.cells) {
@@ -542,11 +794,5 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
       byId[r.item.id] = link;
     }
   }
-  const width = dimension(title.width, "title width"), height = dimension(title.height, "title height");
-  const heading = {x: (board.width - width) / 2, y: y1 - (height ? gap : 0) - height, width, height};
-  x1 = Math.min(x1, heading.x);
-  x2 = Math.max(x2, heading.x + width);
-  const pad = gap + stroke / 2;
-  return {board, title: heading, byId, grids, bounds: {x: x1 - pad, y: heading.y - pad,
-    width: x2 - x1 + 2 * pad, height: y2 - heading.y + 2 * pad}};
+  return {board, title: layout.heading, byId, grids, bounds: layout.bounds};
 }
