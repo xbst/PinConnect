@@ -1311,7 +1311,10 @@ _EXPORT_BUTTON = '''<button type="button" id="diagram-export" aria-label="Save d
 
 
 _EXPORT_DIALOG = '''<dialog id="png-dialog" aria-labelledby="png-title">
-  <h2 id="png-title">Save diagram as PNG</h2>
+  <form method="dialog">
+    <h2 id="png-title">Save diagram as PNG</h2>
+    <button type="submit">Close</button>
+  </form>
   <p role="status"></p>
   <div id="png-recovery" hidden>
     <p>Choose the original board photo to retry locally, or regenerate the page with <code>pinconnect board.toml -i</code> to embed the photo.</p>
@@ -1321,7 +1324,6 @@ _EXPORT_DIALOG = '''<dialog id="png-dialog" aria-labelledby="png-title">
     <p>To save to Photos, open the PNG and touch and hold the image.</p>
     <a download>Download PNG</a> <a target="_blank" rel="noopener">Open PNG</a>
   </div>
-  <form method="dialog"><button type="submit">Close</button></form>
 </dialog>'''
 
 

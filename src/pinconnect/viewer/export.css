@@ -9,7 +9,10 @@
 @media (max-width: 760px) {
   .bd-btns #diagram-export { width: 36px; padding: 0; }
   #diagram-export span { display: none; }
-  [data-view="classic"] .bd-btns #view-switch { padding: 0 5px; }
+}
+@media (max-width: 400px) and (pointer: coarse) {
+  .bd .bd-btns { gap: 2px; }
+  .bd-btns #view-switch { padding: 0 5px; font-size: 13px; }
 }
 
 /* Keep font metrics and nested SVG transforms available in classic view. */
@@ -38,7 +41,11 @@
 #png-dialog h2 { font-size: 20px; }
 #png-dialog p { margin: 10px 0; }
 #png-dialog input { max-width: 100%; font: inherit; }
-#png-dialog form { text-align: right; margin-top: 12px; }
+#png-dialog form { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+@media (max-height: 300px) {
+  #png-dialog { padding: 12px; line-height: 1.25; }
+  #png-dialog p { margin: 6px 0; }
+}
 #png-dialog :is(button, a), #png-dialog input::file-selector-button {
   display: inline-block;
   font: inherit;
