@@ -57,11 +57,15 @@ function createCamera(svg, bounds, selection, onChange = () => {}) {
     center.y -= dy / scale;
     paint();
   }
-  function reveal(box, readingScale = 0) {
+  function reveal(box, readingScale = 0, detail = null) {
     if (!box || !width || !height) return;
     const previous = scale ?? fitScale();
     const next = Math.max(previous, readingScale);
     const w = width / next, h = height / next, pad = 12 / next;
+    // If the whole card won't fit, prioritize its focused control.
+    if (detail && (box.width + 2 * pad > w || box.height + 2 * pad > h)) {
+      box = {x: box.x + detail.x, y: box.y + detail.y, width: detail.width, height: detail.height};
+    }
     // Oversize cards open at their heading and first pin labels.
     function position(start, size, span, current) {
       if (size + 2 * pad > span) return start - pad + span / 2;
@@ -136,10 +140,12 @@ function bindCameraGestures(svg, camera, move, pan) {
     const p = pointers.get(event.pointerId);
     if (!p) return;
     const x = event.clientX, y = event.clientY;
-    if (!suppressClick && Math.hypot(x - p.startX, y - p.startY) < 6) return;
-    const dx = x - p.x, dy = y - p.y;
+    // A pinch needs the latest contact even while a tap is still possible.
+    // The first drag delta includes the distance traveled inside the threshold.
+    const dx = x - (suppressClick ? p.x : p.startX), dy = y - (suppressClick ? p.y : p.startY);
     p.x = x;
     p.y = y;
+    if (!suppressClick && Math.hypot(dx, dy) < 6) return;
     suppressClick = true;
     if (pointers.size >= 2) {
       const mid = pair();

@@ -974,6 +974,8 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
   const board = {x: 0, y: 0, scale,
     width: dimension(image.width, "image width", Number.MIN_VALUE) * scale,
     height: dimension(image.height, "image height", Number.MIN_VALUE) * scale};
+  dimension(board.width, "scaled image width", Number.MIN_VALUE);
+  dimension(board.height, "scaled image height", Number.MIN_VALUE);
   const ids = new Set();
   const parts = connectors.map(({id, hotspot, card, type, orientation, pinCount}) => {
     if (typeof id !== "string" || ids.has(id)) throw new TypeError("Expected unique string connector IDs");

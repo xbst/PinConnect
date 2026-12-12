@@ -354,6 +354,9 @@ function createDiagram(svg, records, image) {
     if (event.target !== preview) previewChoice(null);
     focused = event.target.closest("[data-id]")?.dataset.id ?? null;
     highlight();
+    if (svg.hasAttribute("data-zoomed") && event.target.matches(".dg-choice:focus-visible")) {
+      camera.reveal(geometry.byId[focused].card, 0, event.target.getBBox());
+    }
   });
   svg.addEventListener("focusout", () => {
     focused = null;

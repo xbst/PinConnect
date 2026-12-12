@@ -45,11 +45,34 @@ function paintText(ctx, runs) {
   }
 }
 
+// In a shadow tree :root doesn't match the copied html element. Target its
+// data-view attribute with the same specificity, including inside @media.
+function scopeRoots(rules) {
+  for (const rule of rules) {
+    if (rule.selectorText?.includes(":root")) {
+      rule.selectorText = rule.selectorText.replace(/:root\b/g, "[data-view]");
+    }
+    if (rule.cssRules) scopeRoots(rule.cssRules);
+  }
+}
+
 async function snapshot(choices) {
-  const svg = element(document.body, "svg", {class: "png-measure", inert: "", "aria-hidden": true});
+  // Reuse the scene selectors without duplicating IDs in the live document.
+  // The shadow tree inherits the current palette and shares the page's fonts.
+  const host = attrs(document.createElement("div"), {class: "png-measure", inert: "", "aria-hidden": true});
+  const shadow = host.attachShadow({mode: "closed"});
+  for (const style of document.head.querySelectorAll("style")) shadow.append(style.cloneNode(true));
+  const pane = document.getElementById("diagram-pane");
+  let parent = shadow.appendChild(attrs(root.cloneNode(false), {"data-view": "diagram"}));
+  for (const ancestor of [document.body, pane.parentElement, pane]) {
+    parent = parent.appendChild(ancestor.cloneNode(false));
+  }
+  const svg = element(parent, "svg", {id: "diagram-scene", class: "nav-viewport"});
+  document.body.append(host);
   let measured, runs, shapes;
   const properties = ["fill", "stroke", "stroke-width", "stroke-linejoin", "stroke-linecap", "opacity", "visibility"];
   try {
+    for (const sheet of shadow.styleSheets) scopeRoots(sheet.cssRules);
     const build = () => renderWorld(svg, diagramRecords, pw.querySelector("img"), choices);
     measured = build();
     // The first measurement starts font loads even for an unopened diagram.
@@ -63,7 +86,7 @@ async function snapshot(choices) {
       return [node, properties.map(key => style.getPropertyValue(key))];
     });
   } finally {
-    svg.remove();
+    host.remove();
   }
   for (const [node, values] of shapes) properties.forEach((key, i) => node.setAttribute(key, values[i]));
   svg.querySelectorAll("image, text").forEach(node => node.remove());
@@ -74,10 +97,19 @@ async function snapshot(choices) {
 
 class PhotoError extends Error {}
 
-async function rasterize({svg, bounds, board, runs, background}, photo, scale) {
-  const round = scale < 2 ? Math.floor : Math.ceil;
-  const width = Math.max(1, round(bounds.width * scale));
-  const height = Math.max(1, round(bounds.height * scale));
+function pngSize({width, height}, mobile, retry = false) {
+  const limit = mobile ? 4096 : 8192;
+  const pixels = mobile ? 12_000_000 : 32_000_000;
+  const w = Math.ceil(width * 2), h = Math.ceil(height * 2);
+  if (!retry && w <= limit && h <= limit && w * h <= pixels) {
+    return {width: w, height: h, reduced: false};
+  }
+  const scale = Math.min(2, limit / Math.max(width, height), Math.sqrt(pixels / (width * height)));
+  const down = n => Math.max(1, Math.floor(n * scale / (retry ? 2 : 1)));
+  return {width: down(width), height: down(height), reduced: true};
+}
+
+async function rasterize({svg, bounds, board, runs, background}, photo, {width, height, reduced}) {
   const shapes = new Image();
   const xml = new XMLSerializer().serializeToString(attrs(svg, {width, height}));
   const url = URL.createObjectURL(new Blob([xml], {type: "image/svg+xml"}));
@@ -110,7 +142,7 @@ async function rasterize({svg, bounds, board, runs, background}, photo, scale) {
     paintText(ctx, runs);
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("PNG encoding failed");
-    return {blob, width, height, reduced: scale < 2};
+    return {blob, width, height, reduced};
   } finally {
     URL.revokeObjectURL(url);
     canvas.width = canvas.height = 0;
@@ -123,16 +155,12 @@ async function makePNG(choices, file, mobile) {
   try {
     await photo.decode().catch(() => { throw new PhotoError(); });
     const data = await snapshot(choices);
-    const {width, height} = data.bounds;
-    const limit = mobile ? 4096 : 8192;
-    const pixels = mobile ? 12_000_000 : 32_000_000;
-    const scale = Math.min(2, limit / Math.max(width, height), Math.sqrt(pixels / (width * height)));
     try {
-      return await rasterize(data, photo, scale);
+      return await rasterize(data, photo, pngSize(data.bounds, mobile));
     } catch (error) {
       if (error instanceof PhotoError) throw error;
       // Actual canvas capacity also depends on device memory and other tabs.
-      return await rasterize(data, photo, scale / 2);
+      return await rasterize(data, photo, pngSize(data.bounds, mobile, true));
     }
   } finally {
     if (file) URL.revokeObjectURL(photo.src);
