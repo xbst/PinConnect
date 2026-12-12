@@ -65,8 +65,9 @@
   pointer-events: stroke;
 }
 .dg-leader[data-id] { cursor: pointer; }
-.dg-source { stroke: var(--hs-stroke); stroke-width: 1.5; }
-.dg-spot { fill: var(--hs-hover); stroke: var(--hs-stroke); stroke-width: 2; }
+.dg-source, .dg-spot { fill: var(--hs-hover); stroke: var(--hs-stroke); }
+.dg-source { stroke-width: 1.5; }
+.dg-spot { stroke-width: 2; }
 /* At Fit, a focus stroke can extend across the gutter or outer frame.
    Keep the hit area inside the measured rectangle even while highlighted. */
 .dg-surface, .dg-member { pointer-events: fill; }
