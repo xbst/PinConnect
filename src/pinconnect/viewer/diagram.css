@@ -55,27 +55,22 @@
 }
 .diagram-footer a { color: inherit; font-size: 12px; }
 .dg-card, .dg-spot, .dg-choice { cursor: pointer; }
-.dg-segment, .dg-leader {
+.dg-outline, .dg-leader {
   fill: none;
   stroke: var(--line-color);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
   stroke-linejoin: round;
-  pointer-events: none;
-}
-.dg-segment { pointer-events: stroke; }
-.dg-segment[data-id] { cursor: pointer; }
-.dg-traces .dg-leader:not(.traced) { display: none; }
-.dg-junction {
-  fill: none;
-  stroke: var(--line-color);
-  stroke-width: 3.5;
   stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
   pointer-events: stroke;
 }
-.dg-junction.traced { stroke: var(--hs-stroke); stroke-width: 5; }
+.dg-leader[data-id] { cursor: pointer; }
+.dg-source { stroke: var(--hs-stroke); stroke-width: 1.5; }
 .dg-spot { fill: var(--hs-hover); stroke: var(--hs-stroke); stroke-width: 2; }
+/* At Fit, a focus stroke can extend across the gutter or outer frame.
+   Keep the hit area inside the measured rectangle even while highlighted. */
+.dg-surface, .dg-member { pointer-events: fill; }
+.dg-member:not(.traced) { fill: transparent; stroke: none; }
 .dg-frame { fill: var(--tip-bg); stroke: var(--tip-border); stroke-width: 1.5; }
 .dg-title, .dg-name, .dg-group-name, .dg-choice-label { fill: var(--text); }
 .dg-meta { fill: var(--type-color); }

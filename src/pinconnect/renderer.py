@@ -1212,6 +1212,7 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
         if diagram:
             connector_data[conn.id].update(
                 id=conn.id, type=conn.type, orientation=conn.orientation % 360,
+                pinCount=len(conn.pins),
                 hotspot={"x1": conn.x1 / board.width, "y1": conn.y1 / board.height,
                          "x2": conn.x2 / board.width, "y2": conn.y2 / board.height},
                 groups=groups,

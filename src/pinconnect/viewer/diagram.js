@@ -193,8 +193,8 @@ function createDiagram(svg, records, image) {
     for (const id of new Set([traced, next])) {
       const row = nodes.get(id);
       if (!row) continue;
-      for (const target of [row.card, row.spot, row.leader, ...row.junctions]) {
-        target.classList.toggle("traced", id === next);
+      for (const target of [row.card, row.spot, row.leader]) {
+        target?.classList.toggle("traced", id === next);
       }
       for (const button of [row.surface, row.spot]) button.setAttribute("aria-pressed", id === locked);
     }
@@ -251,8 +251,13 @@ function createDiagram(svg, records, image) {
   });
   function touchTarget({x, y}) {
     const visible = document.elementFromPoint(x, y);
-    if (visible?.closest(".dg-card,.dg-spot,.dg-segment,.dg-junction")) return visible;
+    if (visible?.closest(".dg-card,.dg-spot,.dg-leader,.dg-outline")) return visible;
     const p = camera.worldPoint(x, y), radius = 22 / camera.scale;
+    // Empty cells, frame insets and the space between physical connectors
+    // belong to the grid. Never snap a tap there to an adjacent member.
+    const inside = box => p.x >= box.x && p.x <= box.x + box.width
+      && p.y >= box.y && p.y <= box.y + box.height;
+    if (geometry.grids.some(grid => inside(grid.card) || inside(grid.hotspot))) return svg;
     let nearest, distance = Infinity, centerDistance = Infinity;
     for (const [id, row] of nodes) {
       const route = geometry.byId[id];
@@ -319,12 +324,12 @@ function createDiagram(svg, records, image) {
     }
     const connectors = records.map((d, i) => {
       const row = makeCard(cards, d, drawings[i], metrics, committed.get(d.id));
-      row.junctions = [];
       row.spot = element(spots, "rect", {class: "dg-spot", "data-id": d.id, rx: 3,
         tabindex: 0, role: "button", "aria-label": "Trace " + d.name, "aria-pressed": false});
       nodes.set(d.id, row);
       if (d.groups.length) drawChoices(d.id);
-      return {id: d.id, type: d.type, orientation: d.orientation, hotspot: d.hotspot, card: row.size};
+      return {id: d.id, type: d.type, orientation: d.orientation, pinCount: d.pinCount,
+        hotspot: d.hotspot, card: row.size};
     });
     const title = element(world, "g", {class: "dg-title", role: "heading", "aria-level": 1});
     const titleWidth = Math.max(1, Math.min(Math.max(320, board.width), Math.ceil(metrics.width(document.title, 32, 600)) + 2));
@@ -332,23 +337,17 @@ function createDiagram(svg, records, image) {
     title.setAttribute("text-anchor", "middle");
     geometry = layoutDiagram({board, connectors, title: {width: titleWidth, height: titleHeight}});
     translate(title, geometry.title);
-    const ink = element(leaders, "g", {class: "dg-ink"});
-    const traces = element(leaders, "g", {class: "dg-traces", "pointer-events": "none"});
-    for (const {members, path} of geometry.segments) {
-      const segment = element(ink, "path", {class: "dg-segment", d: path});
-      // A shared trunk has no single click target.
-      if (members.length === 1) segment.dataset.id = members[0];
-    }
-    for (const {x, y, trunk} of geometry.junctions) {
-      // A round stroke cap keeps the junction dot readable at every camera scale.
-      const mark = element(leaders, "path", {class: "dg-junction", d: "M" + x + "," + y + "h0"});
-      for (const id of geometry.segments[trunk].members) nodes.get(id).junctions.push(mark);
+    for (const {hotspot, card, path} of geometry.grids) {
+      element(leaders, "rect", {class: "dg-outline dg-source", ...hotspot});
+      element(leaders, "rect", {class: "dg-outline dg-grid", ...card});
+      element(leaders, "path", {class: "dg-leader", d: path});
     }
     for (const [id, row] of nodes) {
       const route = geometry.byId[id];
       translate(row.card, route.card);
       attrs(row.spot, route.hotspot);
-      row.leader = element(traces, "path", {class: "dg-leader", "data-id": id, d: route.path});
+      if (route.grid !== undefined) row.spot.classList.add("dg-member");
+      else row.leader = element(leaders, "path", {class: "dg-leader", "data-id": id, d: route.path});
     }
     camera.resize();
     if (svg.hasAttribute("data-zoomed")) camera.reveal(selectedCard());
