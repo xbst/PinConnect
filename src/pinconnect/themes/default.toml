@@ -34,6 +34,8 @@ name = "Default"
 # [behavior]
 # default_view             = "classic" # "diagram" opens the all-connectors diagram
 # view_switch_button       = false   # switch between classic and diagram on the page
+# classic_pan_zoom         = false   # enable zoom and pan in classic view
+# diagram_export_button    = false   # save the full diagram as PNG from either view
 # sidebar_default_open     = false   # start with the connector list shown
 # sidebar_max_width        = 340     # max sidebar width in px; panel sizes to content up to this (and 40vw)
 # sidebar_responsive_stack = false   # below the breakpoint, list moves below the image

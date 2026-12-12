@@ -181,9 +181,66 @@ function makeCard(parent, data, drawing, metrics, selected) {
   return {card, surface, drawing, size};
 }
 
+// Build at one CSS pixel per world unit, before applying any camera.
+// Export uses this same layout with a snapshot of the committed choices.
+function renderWorld(svg, records, image, committed) {
+  svg.removeAttribute("viewBox");
+  svg.replaceChildren();
+  const nodes = new Map();
+  const world = element(svg, "g", {class: "dg-world"});
+  const board = {width: Number(image.getAttribute("width")), height: Number(image.getAttribute("height"))};
+  element(world, "image", {...board, href: image.getAttribute("src"), preserveAspectRatio: "none"});
+  const leaders = element(world, "g", {class: "dg-leaders"});
+  const spots = element(world, "g", {class: "dg-spots"});
+  const cards = element(world, "g", {class: "dg-cards"});
+  const metrics = fontMetrics(getComputedStyle(svg).fontFamily);
+  // Attach all drawings before reading their ink bounds, so custom fonts
+  // resolve in the same SVG/CSS context as the finished cards.
+  const drawings = records.map(d => prepareDrawing(cards, d.svg));
+  for (const drawing of drawings) {
+    if (drawing) drawing.bounds = drawingBounds(drawing.svg, drawing.box);
+  }
+  const connectors = records.map((d, i) => {
+    const row = makeCard(cards, d, drawings[i], metrics, committed.get(d.id));
+    row.spot = element(spots, "rect", {class: "dg-spot", "data-id": d.id, rx: 3,
+      tabindex: 0, role: "button", "aria-label": "Trace " + d.name, "aria-pressed": false});
+    nodes.set(d.id, row);
+    if (d.groups.length) drawJumperCaps(row.drawing?.svg, new Set(committed.get(d.id).map(String)));
+    return {id: d.id, type: d.type, orientation: d.orientation, pinCount: d.pinCount,
+      hotspot: d.hotspot, card: row.size};
+  });
+  const title = element(world, "g", {class: "dg-title", role: "heading", "aria-level": 1});
+  const titleWidth = Math.max(1, Math.min(Math.max(320, board.width), Math.ceil(metrics.width(document.title, 32, 600)) + 2));
+  const titleHeight = textBlock(title, metrics, document.title, titleWidth / 2, 0, titleWidth, 32, 600, "dg-title");
+  title.setAttribute("text-anchor", "middle");
+  const geometry = layoutDiagram({board, connectors, title: {width: titleWidth, height: titleHeight}});
+  translate(title, geometry.title);
+  for (const {hotspot, card, path} of geometry.grids) {
+    element(leaders, "rect", {class: "dg-outline dg-source", ...hotspot});
+    element(leaders, "rect", {class: "dg-outline dg-grid", ...card});
+    element(leaders, "path", {class: "dg-leader", d: path});
+  }
+  for (const [id, row] of nodes) {
+    const route = geometry.byId[id];
+    translate(row.card, route.card);
+    attrs(row.spot, route.hotspot);
+    if (route.grid !== undefined) row.spot.classList.add("dg-member");
+    else row.leader = element(leaders, "path", {class: "dg-leader", "data-id": id, d: route.path});
+  }
+  function fontsChanged() {
+    return metrics.changed() || [...nodes.values()].some(({drawing}) => drawing &&
+      viewBox(drawingBounds(drawing.svg, drawing.box)) !== viewBox(drawing.bounds));
+  }
+  return {nodes, world, geometry, fontsChanged};
+}
+
+function openingChoices(records) {
+  return new Map(records.map(d => [d.id, d.groups.map(g => g.opening)]));
+}
+
 function createDiagram(svg, records, image) {
-  const committed = new Map(records.map(d => [d.id, d.groups.map(g => g.opening)]));
-  let nodes = new Map(), geometry, world, metrics, checkFonts = false;
+  const committed = openingChoices(records);
+  let nodes = new Map(), geometry, world, fontsChanged, checkFonts = false;
   let locked = null, hovered = null, focused = null, traced = null, preview = null;
   const selectedCard = () => locked === null ? null : geometry?.byId[locked].card;
   const camera = createCamera(svg, () => geometry?.bounds, selectedCard);
@@ -310,49 +367,7 @@ function createDiagram(svg, records, image) {
     // A font refresh can run at any Fit or reading scale. Chrome rounds
     // nested SVG text bounds at that scale. Measure at one scene unit per
     // CSS pixel, then let camera.resize() reapply the current view below.
-    svg.removeAttribute("viewBox");
-    svg.replaceChildren();
-    nodes = new Map();
-    world = element(svg, "g", {class: "dg-world"});
-    const board = {width: Number(image.getAttribute("width")), height: Number(image.getAttribute("height"))};
-    element(world, "image", {...board, href: image.getAttribute("src"), preserveAspectRatio: "none"});
-    const leaders = element(world, "g", {class: "dg-leaders"});
-    const spots = element(world, "g", {class: "dg-spots"});
-    const cards = element(world, "g", {class: "dg-cards"});
-    metrics = fontMetrics(getComputedStyle(svg).fontFamily);
-    // Attach all drawings before reading their ink bounds, so custom fonts
-    // resolve in the same SVG/CSS context as the finished cards.
-    const drawings = records.map(d => prepareDrawing(cards, d.svg));
-    for (const drawing of drawings) {
-      if (drawing) drawing.bounds = drawingBounds(drawing.svg, drawing.box);
-    }
-    const connectors = records.map((d, i) => {
-      const row = makeCard(cards, d, drawings[i], metrics, committed.get(d.id));
-      row.spot = element(spots, "rect", {class: "dg-spot", "data-id": d.id, rx: 3,
-        tabindex: 0, role: "button", "aria-label": "Trace " + d.name, "aria-pressed": false});
-      nodes.set(d.id, row);
-      if (d.groups.length) drawChoices(d.id);
-      return {id: d.id, type: d.type, orientation: d.orientation, pinCount: d.pinCount,
-        hotspot: d.hotspot, card: row.size};
-    });
-    const title = element(world, "g", {class: "dg-title", role: "heading", "aria-level": 1});
-    const titleWidth = Math.max(1, Math.min(Math.max(320, board.width), Math.ceil(metrics.width(document.title, 32, 600)) + 2));
-    const titleHeight = textBlock(title, metrics, document.title, titleWidth / 2, 0, titleWidth, 32, 600, "dg-title");
-    title.setAttribute("text-anchor", "middle");
-    geometry = layoutDiagram({board, connectors, title: {width: titleWidth, height: titleHeight}});
-    translate(title, geometry.title);
-    for (const {hotspot, card, path} of geometry.grids) {
-      element(leaders, "rect", {class: "dg-outline dg-source", ...hotspot});
-      element(leaders, "rect", {class: "dg-outline dg-grid", ...card});
-      element(leaders, "path", {class: "dg-leader", d: path});
-    }
-    for (const [id, row] of nodes) {
-      const route = geometry.byId[id];
-      translate(row.card, route.card);
-      attrs(row.spot, route.hotspot);
-      if (route.grid !== undefined) row.spot.classList.add("dg-member");
-      else row.leader = element(leaders, "path", {class: "dg-leader", "data-id": id, d: route.path});
-    }
+    ({nodes, world, geometry, fontsChanged} = renderWorld(svg, records, image, committed));
     camera.resize();
     if (svg.hasAttribute("data-zoomed")) camera.reveal(selectedCard());
     if (nodes.has(focusId)) {
@@ -366,8 +381,7 @@ function createDiagram(svg, records, image) {
   function refreshFonts() {
     if (!checkFonts || document.documentElement.dataset.view !== "diagram") return;
     checkFonts = false;
-    if (metrics.changed() || [...nodes.values()].some(({drawing}) => drawing &&
-        viewBox(drawingBounds(drawing.svg, drawing.box)) !== viewBox(drawing.bounds))) build();
+    if (fontsChanged()) build();
   }
   function show() {
     if (!geometry) {
@@ -385,7 +399,10 @@ function createDiagram(svg, records, image) {
     previewChoice(null);
     highlight();
   }
-  return {show, leave, clear, camera, get geometry() { return geometry; }, get world() { return world; }};
+  function choices() {
+    return new Map([...committed].map(([id, values]) => [id, values.slice()]));
+  }
+  return {show, leave, clear, camera, choices, get geometry() { return geometry; }, get world() { return world; }};
 }
 
 const switchButton = document.getElementById("view-switch");

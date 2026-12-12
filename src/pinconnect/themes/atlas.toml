@@ -15,6 +15,7 @@ weights = "500"
 default_view = "diagram"
 view_switch_button = true
 classic_pan_zoom = true
+diagram_export_button = true
 
 [colors.light]
 bg            = "#eaf2f4"

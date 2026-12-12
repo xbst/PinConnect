@@ -1175,7 +1175,8 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
                    image_data_uri: str | None = None) -> str:
     if theme is None:
         theme = Theme()
-    diagram = theme.behavior.default_view == "diagram" or theme.behavior.view_switch_button
+    export = theme.behavior.diagram_export_button
+    diagram = export or theme.behavior.default_view == "diagram" or theme.behavior.view_switch_button
     classic_nav = theme.behavior.classic_pan_zoom
     # Where the tooltip element lives: floating inside the image wrapper, or --
     # in panel mode -- as a permanent box in the board column, holding the pill.
@@ -1190,8 +1191,8 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     style_fb = theme.behavior.symbol_style_fallback
     sym_html: dict[str, str] = {}
     connector_data: dict[str, dict] = {}
-    # A diagram and its switchable classic view share the same resolved pinout.
-    # Preserve the classic-only renderer's handling of an empty authored pin list.
+    # A diagram, its PNG and the classic view share the same resolved pinout.
+    # Preserve the original handling of an empty pin list without diagram features.
     connectors = [replace(c, pins=connector_types[c.type].default_pins)
                   if diagram and not c.pins and connector_types[c.type].default_pins else c
                   for c in board.connectors]
@@ -1249,8 +1250,13 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     )
     viewer = Path(__file__).parent / "viewer"
     assets = ["navigation.js"] if diagram or classic_nav else []
+    styles = []
     if diagram:
         assets.extend(["layout.js", "diagram.js"])
+        styles.append("diagram.css")
+    if export:
+        assets.append("export.js")
+        styles.append("export.css")
     scripts = "\n".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in assets)
     destination = "Show classic view" if theme.behavior.default_view == "diagram" else "Show diagram"
     return _HTML_TEMPLATE.format(
@@ -1277,13 +1283,15 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
                           'const C=Object.fromEntries(diagramRecords.map(d=>[d.id,d]));'
                           if diagram else f'const C={data_json};'),
         view_attr=f' data-view="{theme.behavior.default_view}"' if diagram else "",
-        diagram_css=viewer.joinpath("diagram.css").read_text(encoding="utf-8") if diagram else "",
+        diagram_css="".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in styles),
         navigation_css=viewer.joinpath("navigation.css").read_text(encoding="utf-8") if assets else "",
         navigation_buttons=_NAV_BUTTONS if assets else "",
         classic_nav_attr=' data-classic-navigation' if classic_nav else "",
         diagram_script=f'<script type="module">\n{scripts}\n</script>' if scripts else "",
         view_button=(f'<button type="button" id="view-switch">{destination}</button>'
                      if theme.behavior.view_switch_button else ""),
+        export_button=_EXPORT_BUTTON if export else "",
+        export_dialog=_EXPORT_DIALOG if export else "",
         diagram_view=_DIAGRAM_VIEW.format(hint="Select a connector to trace its pinout"
                                           if connectors else "No connectors on this board") if diagram else "",
     )
@@ -1294,6 +1302,27 @@ _NAV_BUTTONS = '''<div class="nav-tools" role="group" aria-label="Zoom controls"
       <button type="button" data-nav="in" aria-label="Zoom in" title="Zoom in">+</button>
       <button type="button" data-nav="fit" title="Fit to viewport">Fit</button>
     </div>'''
+
+
+_EXPORT_BUTTON = '''<button type="button" id="diagram-export" aria-label="Save diagram as PNG" title="Save diagram as PNG">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+      <span>Save diagram as PNG</span>
+    </button>'''
+
+
+_EXPORT_DIALOG = '''<dialog id="png-dialog" aria-labelledby="png-title">
+  <h2 id="png-title">Save diagram as PNG</h2>
+  <p role="status"></p>
+  <div id="png-recovery" hidden>
+    <p>Choose the original board photo to retry locally, or regenerate the page with <code>pinconnect board.toml -i</code> to embed the photo.</p>
+    <input type="file" accept="image/*" aria-label="Board photo">
+  </div>
+  <div id="png-result" hidden>
+    <p>To save to Photos, open the PNG and touch and hold the image.</p>
+    <a download>Download PNG</a> <a target="_blank" rel="noopener">Open PNG</a>
+  </div>
+  <form method="dialog"><button type="submit">Close</button></form>
+</dialog>'''
 
 
 _DIAGRAM_VIEW = '''<div id="diagram-pane">
@@ -1519,7 +1548,7 @@ body{{display:flex;height:100%;overflow:hidden}}
   </div>
   <div class="bd-btns">
     {navigation_buttons}
-    {view_button}
+    {view_button}{export_button}
     <button class="fs-btn" id="fs-btn" title="Fullscreen" aria-label="Fullscreen">
       <svg class="i-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       <svg class="i-min" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
@@ -1770,7 +1799,7 @@ sb.addEventListener('transitionend',reflow);
    auto-height, container reflow) -- re-fit the tooltip whenever it does. */
 if(window.ResizeObserver){{try{{new ResizeObserver(reflow).observe(pw)}}catch(e){{}}}}
 </script>
-{diagram_script}
+{diagram_script}{export_dialog}
 {height_script}
 </body>
 </html>

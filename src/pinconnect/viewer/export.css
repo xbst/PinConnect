@@ -1,0 +1,53 @@
+.bd-btns #diagram-export {
+  gap: 7px;
+  width: auto;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+#diagram-export[aria-busy="true"] { cursor: progress; opacity: .55; }
+@media (max-width: 760px) {
+  .bd-btns #diagram-export { width: 36px; padding: 0; }
+  #diagram-export span { display: none; }
+  [data-view="classic"] .bd-btns #view-switch { padding: 0 5px; }
+}
+
+/* Keep font metrics and nested SVG transforms available in classic view. */
+.png-measure {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  font-family: var(--ui-font);
+  fill: var(--text);
+}
+#png-dialog {
+  margin: auto;
+  width: min(26rem, 92vw);
+  padding: 20px;
+  background: var(--tip-bg);
+  color: var(--text);
+  border: 1px solid var(--tip-border);
+  border-radius: 12px;
+  line-height: 1.4;
+}
+#png-dialog::backdrop { background: rgb(0 0 0 / .45); }
+#png-dialog h2 { font-size: 20px; }
+#png-dialog p { margin: 10px 0; }
+#png-dialog input { max-width: 100%; font: inherit; }
+#png-dialog form { text-align: right; margin-top: 12px; }
+#png-dialog :is(button, a), #png-dialog input::file-selector-button {
+  display: inline-block;
+  font: inherit;
+  padding: 9px 12px;
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--hs-hover);
+  border: 1px solid var(--tip-border);
+  cursor: pointer;
+}
+#png-dialog a { margin: 4px 4px 0 0; }
+#png-dialog :is(button, a):hover { border-color: var(--hs-stroke); }

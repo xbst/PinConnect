@@ -689,6 +689,7 @@ class ThemeBehavior:
     default_view: str = "classic"
     view_switch_button: bool = False
     classic_pan_zoom: bool = False
+    diagram_export_button: bool = False
 
 
 @dataclass
@@ -806,7 +807,7 @@ def load_theme(name: str, board_path: Path, theme_dir: str = "./themes") -> Them
         beh.default_view = bdict.get("default_view", beh.default_view)
         if beh.default_view not in ("classic", "diagram"):
             raise ValueError(f"default_view must be classic|diagram, got {beh.default_view!r}")
-        for key in ("view_switch_button", "classic_pan_zoom"):
+        for key in ("view_switch_button", "classic_pan_zoom", "diagram_export_button"):
             value = bdict.get(key, getattr(beh, key))
             if not isinstance(value, bool):
                 raise ValueError(f"{key} must be true or false, got {value!r}")
