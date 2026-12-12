@@ -4,6 +4,8 @@ from __future__ import annotations
 import html
 import json
 import math
+from dataclasses import replace
+from pathlib import Path
 
 from .config import Board, Connector, ConnectorGeometry, ConnectorType, Pin, Theme, setting_name
 from .symbols import render_symbol
@@ -949,7 +951,18 @@ def _meta_line(connector: Connector, conn_type: ConnectorType) -> str:
     return f"{conn_type.name} · {len(connector.pins)}-{unit}"
 
 
-def _settings_html(connector: Connector) -> str:
+def _setting_groups(connector: Connector) -> list[dict]:
+    shown = connector.shown_settings()
+    return [
+        {"name": name, "opening": next(i for i in indexes if i in shown),
+         "choices": [{"index": i, "label": connector.settings[i].label,
+                      "default": connector.settings[i].default,
+                      "description": connector.settings[i].description} for i in indexes]}
+        for name, indexes in connector.setting_groups().items()
+    ]
+
+
+def _settings_html(groups: list[dict]) -> str:
     """The tooltip's "Jumper settings" strip: a row of buttons per group.
 
     Each group records the setting it opens on (``data-def``) and the one now
@@ -957,25 +970,22 @@ def _settings_html(connector: Connector) -> str:
     group's descriptions share one grid cell, so switching settings never
     changes the tooltip's height.
     """
-    if not connector.settings:
-        return ""
-    shown = connector.shown_settings()
     rows: list[str] = []
-    for group, idxs in connector.setting_groups().items():
-        start = next(i for i in idxs if i in shown)
+    for group in groups:
+        start = group["opening"]
         buttons = []
-        for i in idxs:
-            cls = "tt-jc" + (" def" if connector.settings[i].default else "") + (" sel" if i == start else "")
-            buttons.append(f'<button type="button" class="{cls}" data-s="{i}">'
-                           f'{html.escape(connector.settings[i].label)}</button>')
         descs = []
-        for i in idxs:
-            if connector.settings[i].description:
+        for choice in group["choices"]:
+            i = choice["index"]
+            cls = "tt-jc" + (" def" if choice["default"] else "") + (" sel" if i == start else "")
+            buttons.append(f'<button type="button" class="{cls}" data-s="{i}">'
+                           f'{html.escape(choice["label"])}</button>')
+            if choice["description"]:
                 on = ' class="on"' if i == start else ""
-                descs.append(f'<div data-s="{i}"{on}>{html.escape(connector.settings[i].description)}</div>')
-        label = f'<span class="tt-jl">{html.escape(group)}</span>' if group else ""
+                descs.append(f'<div data-s="{i}"{on}>{html.escape(choice["description"])}</div>')
+        label = f'<span class="tt-jl">{html.escape(group["name"])}</span>' if group["name"] else ""
         rows.append(
-            f'<div class="tt-jg{"" if group else " nl"}" data-def="{start}" data-cur="{start}">'
+            f'<div class="tt-jg{"" if label else " nl"}" data-def="{start}" data-cur="{start}">'
             f'{label}<div class="tt-jb">{"".join(buttons)}</div>'
             + (f'<div class="tt-jd">{"".join(descs)}</div>' if descs else "")
             + '</div>'
@@ -1125,7 +1135,8 @@ def _render_height_script(theme: Theme) -> str:
         "<script>\n"
         "(function(){\n"
         f"  var BP={bp},last=-1,embedded=(window.parent!==window);\n"
-        "  function stacked(){return window.matchMedia('(max-width:'+BP+'px)').matches;}\n"
+        "  function stacked(){return document.documentElement.dataset.view!=='diagram'&&"
+        "window.matchMedia('(max-width:'+BP+'px)').matches;}\n"
         "  function report(){\n"
         "    /* Embedded + stacked: hide our own scrollbar. The parent iframe grows to\n"
         "       fit, so a scrollbar would only shrink the width and oscillate. */\n"
@@ -1164,6 +1175,9 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
                    image_data_uri: str | None = None) -> str:
     if theme is None:
         theme = Theme()
+    export = theme.behavior.diagram_export_button
+    diagram = export or theme.behavior.default_view == "diagram" or theme.behavior.view_switch_button
+    classic_nav = theme.behavior.classic_pan_zoom
     # Where the tooltip element lives: floating inside the image wrapper, or --
     # in panel mode -- as a permanent box in the board column, holding the pill.
     tt_body = '<div class="tt-c" id="tt-c"></div>'
@@ -1177,7 +1191,12 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     style_fb = theme.behavior.symbol_style_fallback
     sym_html: dict[str, str] = {}
     connector_data: dict[str, dict] = {}
-    for conn in board.connectors:
+    # A diagram, its PNG and the classic view share the same resolved pinout.
+    # Preserve the original handling of an empty pin list without diagram features.
+    connectors = [replace(c, pins=connector_types[c.type].default_pins)
+                  if diagram and not c.pins and connector_types[c.type].default_pins else c
+                  for c in board.connectors]
+    for conn in connectors:
         ct = connector_types[conn.type]
         svg = render_connector_svg(conn, ct)
         sym = render_symbol(conn.symbol, ct.style, style_fallback=style_fb,
@@ -1188,8 +1207,17 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
             "meta": _meta_line(conn, ct),
             "symbol": f'<span class="tt-sym">{sym}</span>' if sym else "",
         }
-        if conn.settings:
-            connector_data[conn.id]["jumpers"] = _settings_html(conn)
+        groups = _setting_groups(conn) if conn.settings else []
+        if groups:
+            connector_data[conn.id]["jumpers"] = _settings_html(groups)
+        if diagram:
+            connector_data[conn.id].update(
+                id=conn.id, type=conn.type, orientation=conn.orientation % 360,
+                pinCount=len(conn.pins),
+                hotspot={"x1": conn.x1 / board.width, "y1": conn.y1 / board.height,
+                         "x2": conn.x2 / board.width, "y2": conn.y2 / board.height},
+                groups=groups,
+            )
     hotspot_rects: list[str] = []
     for conn in board.connectors:
         x, y = min(conn.x1, conn.x2), min(conn.y1, conn.y2)
@@ -1198,9 +1226,9 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
             f'    <rect class="hs" data-id="{html.escape(conn.id)}" '
             f'x="{x}" y="{y}" width="{w}" height="{h}" rx="3"/>'
         )
-    sidebar_items: list[str] = []
     any_symbols = any(sym_html.values())
-    for conn in board.connectors:
+    sidebar_items: list[str] = []
+    for conn in connectors:
         ct = connector_types[conn.type]
         sym = sym_html.get(conn.id, "")
         # When any connector has a symbol, reserve the (possibly empty) slot on the
@@ -1217,9 +1245,20 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
     # Escape <, > and & inside the JSON so no string value (e.g. a description
     # containing "</script>") can terminate or inject into the script block.
     data_json = (
-        json.dumps(connector_data, ensure_ascii=False)
+        json.dumps(list(connector_data.values()) if diagram else connector_data, ensure_ascii=False)
         .replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     )
+    viewer = Path(__file__).parent / "viewer"
+    assets = ["navigation.js"] if diagram or classic_nav else []
+    styles = []
+    if diagram:
+        assets.extend(["layout.js", "diagram.js"])
+        styles.append("diagram.css")
+    if export:
+        assets.append("export.js")
+        styles.append("export.css")
+    scripts = "\n".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in assets)
+    destination = "Show classic view" if theme.behavior.default_view == "diagram" else "Show diagram"
     return _HTML_TEMPLATE.format(
         title=html.escape(board.title), image_path=html.escape(image_src),
         img_w=board.width, img_h=board.height,
@@ -1240,13 +1279,66 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
         fs_btn="true" if theme.behavior.fullscreen_button else "false",
         hotspots='\n'.join(hotspot_rects),
         connector_list='\n'.join(sidebar_items),
-        data=data_json,
+        connector_script=(f'const diagramRecords={data_json};\n'
+                          'const C=Object.fromEntries(diagramRecords.map(d=>[d.id,d]));'
+                          if diagram else f'const C={data_json};'),
+        view_attr=f' data-view="{theme.behavior.default_view}"' if diagram else "",
+        diagram_css="".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in styles),
+        navigation_css=viewer.joinpath("navigation.css").read_text(encoding="utf-8") if assets else "",
+        navigation_buttons=_NAV_BUTTONS if assets else "",
+        classic_nav_attr=' data-classic-navigation' if classic_nav else "",
+        diagram_script=f'<script type="module">\n{scripts}\n</script>' if scripts else "",
+        view_button=(f'<button type="button" id="view-switch">{destination}</button>'
+                     if theme.behavior.view_switch_button else ""),
+        export_button=_EXPORT_BUTTON if export else "",
+        export_dialog=_EXPORT_DIALOG if export else "",
+        diagram_view=_DIAGRAM_VIEW.format(hint="Select a connector to trace its pinout"
+                                          if connectors else "No connectors on this board") if diagram else "",
     )
+
+
+_NAV_BUTTONS = '''<div class="nav-tools" role="group" aria-label="Zoom controls">
+      <button type="button" data-nav="out" aria-label="Zoom out" title="Zoom out">−</button>
+      <button type="button" data-nav="in" aria-label="Zoom in" title="Zoom in">+</button>
+      <button type="button" data-nav="fit" title="Fit to viewport">Fit</button>
+    </div>'''
+
+
+_EXPORT_BUTTON = '''<button type="button" id="diagram-export" aria-label="Save diagram as PNG" title="Save diagram as PNG">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+      <span>Save diagram as PNG</span>
+    </button>'''
+
+
+_EXPORT_DIALOG = '''<dialog id="png-dialog" aria-labelledby="png-title">
+  <form method="dialog">
+    <h2 id="png-title">Save diagram as PNG</h2>
+    <button type="submit">Close</button>
+  </form>
+  <p role="status"></p>
+  <div id="png-recovery" hidden>
+    <p>Choose the original board photo to retry locally, or regenerate the page with <code>pinconnect board.toml -i</code> to embed the photo.</p>
+    <input type="file" accept="image/*" aria-label="Board photo">
+  </div>
+  <div id="png-result" hidden>
+    <p>To save to Photos, open the PNG and touch and hold the image.</p>
+    <a download>Download PNG</a> <a target="_blank" rel="noopener">Open PNG</a>
+  </div>
+</dialog>'''
+
+
+_DIAGRAM_VIEW = '''<div id="diagram-pane">
+    <svg id="diagram-scene" xmlns="http://www.w3.org/2000/svg" tabindex="0" role="group" aria-label="Connector diagram"></svg>
+    <div class="diagram-footer"><span>{hint}</span>
+      <span class="nav-mouse-hint">Ctrl or ⌘ + scroll to zoom</span>
+      <span class="nav-touch-hint">Pinch to zoom<span class="nav-scroll-hint"> · Fit to scroll</span></span>
+      <a href="https://pinconnect.isiks.tech" target="_blank" rel="noopener">Created with PinConnect</a></div>
+  </div>'''
 
 
 _HTML_TEMPLATE = '''\
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{view_attr}{classic_nav_attr}>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1398,6 +1490,8 @@ body{{display:flex;height:100%;overflow:hidden}}
 .tt.panel .bb{{grid-area:1/1;position:static;margin:0;border:0;background:none;box-shadow:none}}
 .tt.panel.has .bb{{visibility:hidden}}
 {behavior_css}
+{diagram_css}
+{navigation_css}
 </style>
 <script>
 /* Theme sync: ?theme=dark|light forces a theme; otherwise follow the embedding
@@ -1455,6 +1549,8 @@ body{{display:flex;height:100%;overflow:hidden}}
 {tooltip_in_board}
   </div>
   <div class="bd-btns">
+    {navigation_buttons}
+    {view_button}{export_button}
     <button class="fs-btn" id="fs-btn" title="Fullscreen" aria-label="Fullscreen">
       <svg class="i-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
       <svg class="i-min" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
@@ -1462,6 +1558,7 @@ body{{display:flex;height:100%;overflow:hidden}}
     <button class="sb-btn" id="sb-btn" title="Toggle connector list" aria-label="Toggle connector list">&#9776;</button>
   </div>
 {tooltip_panel}
+{diagram_view}
 </div>
 <div class="sb{sb_hidden}" id="sb">
   <div class="sb-in">
@@ -1470,7 +1567,7 @@ body{{display:flex;height:100%;overflow:hidden}}
   </div>
 </div>
 <script>
-const C={data};
+{connector_script}
 const pw=document.getElementById('pw'),tt=document.getElementById('tt'),ttc=document.getElementById('tt-c'),
       sb=document.getElementById('sb'),sbBtn=document.getElementById('sb-btn');
 let aId=null,pinned=false;
@@ -1523,6 +1620,7 @@ function fsEl(){{return document.fullscreenElement||document.webkitFullscreenEle
 function fsApi(){{return !!(document.fullscreenEnabled||document.webkitFullscreenEnabled)}}
 function openFull(){{
   const u=new URL(location.href);
+  if(document.getElementById('view-switch'))u.searchParams.set('view',document.documentElement.dataset.view);
   u.searchParams.set('theme',document.documentElement.getAttribute('data-theme')||
     (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'));
   window.open(u.href,'_blank','noopener');
@@ -1561,13 +1659,17 @@ function block(d){{
    its group's choice -- dims the pins none of them bridge, and marks the
    buttons and the shown description. */
 function jDraw(b,hov){{
-  const act=new Set(),on=new Set(),svg=b.querySelector('.tt-s>svg');
+  const act=new Set(),svg=b.querySelector('.tt-s>svg');
   b.querySelectorAll('.tt-jg').forEach(g=>{{
     const s=hov&&hov.closest('.tt-jg')===g?hov.dataset.s:g.dataset.cur;act.add(s);
     g.querySelectorAll('.tt-jc').forEach(c=>c.classList.toggle('sel',c.dataset.s===g.dataset.cur));
     g.querySelectorAll('.tt-jd>[data-s]').forEach(t=>t.classList.toggle('on',t.dataset.s===s));
   }});
+  drawJumperCaps(svg,act);
+}}
+function drawJumperCaps(svg,act){{
   if(!svg)return;
+  const on=new Set();
   svg.querySelectorAll('[data-setting]').forEach(e=>{{
     if(!act.has(e.dataset.setting)){{e.setAttribute('display','none');return}}
     e.removeAttribute('display');e.dataset.pins.split(' ').forEach(p=>on.add(p));
@@ -1640,10 +1742,8 @@ function belowMode(){{
 function fit(el){{
   const g=tt.querySelector('.tt-s>svg');if(!g||!TT_BOX)return;
   const nw=+g.getAttribute('width'),nh=+g.getAttribute('height');
-  const svg=el.ownerSVGElement,sr=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal;
-  if(!(nw>0&&nh>0&&sr.width>0&&vb.width>0&&vb.height>0))return;
-  const box=Math.max(+el.getAttribute('width')*sr.width/vb.width,
-                     +el.getAttribute('height')*sr.height/vb.height);
+  const rect=el.getBoundingClientRect(),box=Math.max(rect.width,rect.height);
+  if(!(nw>0&&nh>0))return;
   const s=Math.max(TT_MIN,Math.min(1,TT_BOX*box/Math.max(nw,nh)));
   g.style.width=(nw*s).toFixed(1)+'px';
 }}
@@ -1651,12 +1751,8 @@ function pos(el){{
   fit(el);
   tt.style.left='0';tt.style.top='0';tt.style.visibility='hidden';tt.classList.add('vis');
   const wr=pw.getBoundingClientRect(),tr=tt.getBoundingClientRect();
-  const svg=el.ownerSVGElement,sr=svg.getBoundingClientRect(),vb=svg.viewBox.baseVal;
-  const sx=sr.width/vb.width,sy=sr.height/vb.height;
-  const hx=+el.getAttribute('x'),hy=+el.getAttribute('y'),
-        hw=+el.getAttribute('width'),hh=+el.getAttribute('height');
-  const pl=sr.left+hx*sx-wr.left,pt=sr.top+hy*sy-wr.top,
-        pcx=pl+hw*sx/2,pb=pt+hh*sy;
+  const spot=el.getBoundingClientRect(),pt=spot.top-wr.top,
+        pcx=spot.left+spot.width/2-wr.left,pb=spot.bottom-wr.top;
   let l=pcx-tr.width/2,t=0,below=false;
   if(belowMode()){{
     /* Under the board -- and under the hint pill too when that sits in flow
@@ -1692,10 +1788,11 @@ document.querySelectorAll('.cl-i').forEach(el=>{{
     if(pinned&&aId===id){{hide();return}}hide();pinned=true;mark(id);show(id,h)}});
 }});
 document.addEventListener('click',e=>{{
+  if(document.documentElement.dataset.view==='diagram')return;
   if(pinned&&!tt.contains(e.target)&&!e.target.closest('.cl-i')&&!e.target.closest('.hs'))hide();
 }});
 document.querySelectorAll('.hs').forEach(el=>{{el.classList.add('pulse');setTimeout(()=>el.classList.remove('pulse'),2000)}});
-function reflow(){{if(aId&&!PANEL){{const el=hs(aId);if(el)pos(el)}}}}
+function reflow(){{if(document.documentElement.dataset.view!=='diagram'&&aId&&!PANEL){{const el=hs(aId);if(el)pos(el)}}}}
 window.addEventListener('resize',reflow);
 /* Re-fit a pinned tooltip once the sidebar's show/hide transition settles the
    board layout -- the immediate reflow above runs before the .2s transition. */
@@ -1704,6 +1801,7 @@ sb.addEventListener('transitionend',reflow);
    auto-height, container reflow) -- re-fit the tooltip whenever it does. */
 if(window.ResizeObserver){{try{{new ResizeObserver(reflow).observe(pw)}}catch(e){{}}}}
 </script>
+{diagram_script}{export_dialog}
 {height_script}
 </body>
 </html>

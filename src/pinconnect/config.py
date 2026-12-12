@@ -686,6 +686,10 @@ class ThemeBehavior:
                                              # as the tallest connector's pinout, so it never scrolls
     fullscreen_button: bool = True           # fullscreen button beside the list toggle (falls back to
                                              # opening the page in a new tab where fullscreen is unavailable)
+    default_view: str = "classic"
+    view_switch_button: bool = False
+    classic_pan_zoom: bool = False
+    diagram_export_button: bool = False
 
 
 @dataclass
@@ -800,6 +804,14 @@ def load_theme(name: str, board_path: Path, theme_dir: str = "./themes") -> Them
         beh.tooltip_max_width = int(bdict.get("tooltip_max_width", beh.tooltip_max_width))
         beh.tooltip_panel_min_height = int(bdict.get("tooltip_panel_min_height", beh.tooltip_panel_min_height))
         beh.fullscreen_button = bool(bdict.get("fullscreen_button", beh.fullscreen_button))
+        beh.default_view = bdict.get("default_view", beh.default_view)
+        if beh.default_view not in ("classic", "diagram"):
+            raise ValueError(f"default_view must be classic|diagram, got {beh.default_view!r}")
+        for key in ("view_switch_button", "classic_pan_zoom", "diagram_export_button"):
+            value = bdict.get(key, getattr(beh, key))
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} must be true or false, got {value!r}")
+            setattr(beh, key, value)
 
     extra = raw.get("extra_css", {})
     if isinstance(extra, dict):

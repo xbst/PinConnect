@@ -1,0 +1,65 @@
+[theme]
+name = "Atlas"
+
+[font]
+family = "Barlow Semi Condensed"
+source = "google"
+weights = "400;500;600"
+
+[font.label]
+family = "IBM Plex Mono"
+source = "google"
+weights = "500"
+
+[behavior]
+default_view = "diagram"
+view_switch_button = true
+classic_pan_zoom = true
+diagram_export_button = true
+
+[colors.light]
+bg            = "#eaf2f4"
+text          = "#102f45"
+tip-bg        = "#fcffff"
+tip-border    = "#8daab3"
+tip-shadow    = "rgba(19,54,68,.14)"
+hs-hover      = "rgba(0,132,129,.12)"
+hs-stroke     = "#007672"
+hs-active     = "rgba(0,147,139,.28)"
+hint-bg       = "#f6fbfc"
+hint-text     = "#375b6b"
+divider       = "#c6d9dd"
+conn-body     = "#cbdadf"
+conn-cavity   = "#aebfc8"
+conn-stroke   = "#395564"
+line-color    = "#557785"
+label-color   = "#102f45"
+desc-color    = "#294b5c"
+type-color    = "#476574"
+jumper        = "#008982"
+jumper-stroke = "#004b50"
+
+[colors.dark]
+bg            = "#0d1d2a"
+text          = "#e9f5f8"
+tip-bg        = "#172e40"
+tip-border    = "#456374"
+tip-shadow    = "rgba(0,9,16,.38)"
+hs-hover      = "rgba(95,224,205,.14)"
+hs-stroke     = "#60e1cf"
+hs-active     = "rgba(74,223,197,.30)"
+hint-bg       = "#183142"
+hint-text     = "#c8dce3"
+divider       = "#375466"
+conn-body     = "#425766"
+conn-cavity   = "#253b4a"
+conn-stroke   = "#aec3cc"
+line-color    = "#8baab9"
+label-color   = "#f0f6f7"
+desc-color    = "#c7dce4"
+type-color    = "#a2bdc9"
+jumper        = "#26baa9"
+jumper-stroke = "#b2fff0"
+
+[extra_css]
+css = """:root { --label-font: 'IBM Plex Mono', ui-monospace, Consolas, monospace; }"""

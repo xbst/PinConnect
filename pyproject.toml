@@ -34,6 +34,8 @@ packages = ["pinconnect"]
 pinconnect = [
     "connectors/*.toml",
     "themes/*.toml",
+    "viewer/*.js",
+    "viewer/*.css",
     "designer/*.html",
     "designer/css/*.css",
     "designer/js/*.js",
