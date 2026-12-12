@@ -533,13 +533,18 @@ function compact(seed, options) {
   return best;
 }
 
-// Two convex shapes are separated if their projections onto an edge normal
-// are disjoint. This also works for a segment or a point against a triangle.
+// Check the axes first, including for disjoint collinear segments, then
+// the remaining edge normals of the two convex shapes.
 function separated(a, b, clearance) {
+  for (const axis of ["x", "y"]) {
+    const u = a.map(p => p[axis]), v = b.map(p => p[axis]);
+    if (Math.max(...u) + clearance < Math.min(...v) || Math.max(...v) + clearance < Math.min(...u)) return true;
+  }
   for (const shape of [a, b]) {
     for (let i = 0; i < shape.length; i++) {
       const p = shape[i], q = shape[(i + 1) % shape.length];
       const nx = p.y - q.y, ny = q.x - p.x;
+      if (!nx || !ny) continue;
       const project = v => nx * (v.x - p.x) + ny * (v.y - p.y);
       const u = a.map(project), v = b.map(project);
       const margin = clearance * Math.hypot(nx, ny);
@@ -555,41 +560,254 @@ function toward(p, q, t) {
 
 const coord = p => p.x + "," + p.y;
 
-// A quadratic stays in the triangle of its endpoints and control point.
-// Reserve that region against other leaders, their bends and the hotspots.
-// Every destination, including a single card, can block a rounded bend.
-function leaderPaths(routes, placements, board, stroke, reference) {
-  const obstacles = [];
-  for (const r of routes) {
-    const {card, port} = placements[r.item.index];
-    obstacles.push({owner: r, shape: [r.source, r.exit]}, {owner: r, shape: [r.exit, port]});
-    for (const {x, y, width, height} of [r.item.hotspot, card]) {
-      obstacles.push({owner: r, shape: [{x, y}, {x: x + width, y}, {x: x + width, y: y + height}, {x, y: y + height}]});
+// A circular fillet is tangent to both legs. Its two tangent points and
+// the corner bound the entire arc, including on an oblique escape route.
+function leader(points, radii = []) {
+  const shapes = [];
+  let last = points[0], path = "M" + coord(last);
+  function line(p) {
+    if (distance(last, p) > epsilon) {
+      shapes.push([last, p]);
+      path += "L" + coord(p);
+    }
+    last = p;
+  }
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const sign = turn(a, b, c);
+    if (!sign) continue;
+    const radius = radii[i - 1];
+    if (!radius) {
+      line(b);
+      continue;
+    }
+    const before = distance(a, b), after = distance(b, c);
+    const cosine = ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / (before * after);
+    const trim = radius * Math.sqrt(Math.max(0, 1 - cosine) / Math.max(0, 1 + cosine));
+    if (trim < epsilon) return null;
+    if (trim >= Math.min(distance(last, b), after) - epsilon) return null;
+    const from = toward(b, a, trim / before), to = toward(b, c, trim / after);
+    line(from);
+    if (cosine === 0) {
+      // Split the bounding triangle at the 45-degree tangent. A single
+      // triangle cuts across the next arc on tightly nested turns.
+      const factor = Math.SQRT2 - 1;
+      const q = toward(from, b, factor), t = toward(to, b, factor), half = toward(q, t, 0.5);
+      shapes.push([from, q, half], [half, t, to]);
+    } else shapes.push([from, b, to]);
+    path += "A" + radius + "," + radius + " 0 0 " + (sign > 0 ? 1 : 0) + " " + coord(to);
+    last = to;
+  }
+  line(points[points.length - 1]);
+  return {points, path, shapes};
+}
+
+// Work in coordinates along the run and outward from the photo. Reflecting
+// both axes as needed makes all eight directions the same routing problem.
+function parallelLeaders(bank, side, direction, board, boxes, pitch, stroke, outer) {
+  const u = p => direction * along(p, side);
+  const v = p => outward(side) * ((horizontal(side) ? p.y : p.x) - edge(board, side));
+  const at = (x, y) => point(side, direction * x, edge(board, side) + outward(side) * y);
+  const radius = pitch * 0.75;
+  const spread = (bank.length - 1) * pitch;
+  const lo = Math.max(...bank.map((r, i) => v(r.source) + i * pitch)) + pitch;
+  const hi = Math.min(...bank.map((r, i) => v(r.port) + i * pitch)) - pitch;
+  if (lo > hi) return;
+  const first = outer ? hi : clamp(spread / 2, lo, hi);
+  const rows = [];
+  for (let i = bank.length - 1; i >= 0; i--) {
+    const r = bank[i];
+    const track = first - i * pitch;
+    const box = r.item.hotspot, width = span(box, side);
+    const mid = direction * (along(box, side) + width / 2);
+    const end = direction * (along(r.card, side) + span(r.card, side) / 2);
+    const next = rows[i + 1];
+    // Leave room on the preceding face for a matching bend, then work
+    // outward from the innermost line. A short side exit can go around
+    // another connector when the facing edge is blocked.
+    const starts = [mid, mid - width / 4, mid + width / 4, u(r.source)];
+    if (i) {
+      const prev = bank[i - 1].item.hotspot, size = span(prev, side);
+      const target = direction * (along(prev, side) + size / 2) + pitch;
+      const shift = clamp(target, mid - width / 3, mid + width / 3);
+      if (Math.abs(mid - target) > size / 2 && Math.abs(shift - target) <= size / 2) starts.unshift(shift);
+    }
+    if (next) {
+      const nested = next.start - pitch;
+      if (Math.abs(nested - mid) <= width / 2) starts.unshift(nested);
+      else if (Math.abs(nested - mid) <= width / 2 + gap) starts.push(nested);
+    }
+    starts.push(mid - width / 2 - gap, mid + width / 2 + gap);
+    let row;
+    for (const start of starts) {
+      if (start >= end || direction * start < 0 || direction * start > span(board, side)) continue;
+      if (i && start <= u(bank[i - 1].source)) continue;
+      if (next && (next.start - start < 2 * stroke + epsilon || end >= next.end)) continue;
+      const anchor = clamp(start, mid - width / 2, mid + width / 2);
+      const stub = Math.abs(start - anchor);
+      if (stub && stub < 2 * stroke) continue;
+      const depth = v(r.source) - (stub ? thickness(box, side) / 2 : 0);
+      const points = [at(anchor, depth)];
+      if (stub) points.push(at(start, depth));
+      points.push(at(start, track), at(end, track), at(end, v(r.port)));
+      const legs = points.slice(1).map((exit, j) => ({source: points[j], exit}));
+      if (boxes.some(b => b !== box && b !== r.card && legs.some(l => enters(l, b, stroke)))) continue;
+      row = {start, end, points, stub, entry: radius, leave: radius};
+      break;
+    }
+    if (!row) return;
+    rows[i] = row;
+  }
+  // At a nested turn both tangent points must move by the lane spacing.
+  // The outer radius increases by exactly that amount, keeping one center.
+  for (let i = rows.length - 2; i >= 0; i--) {
+    const a = rows[i], b = rows[i + 1];
+    if (Math.abs(b.start - a.start - pitch) < epsilon) a.entry = b.entry + pitch;
+  }
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i];
+    if (Math.abs(b.end - a.end - pitch) < epsilon) b.leave = a.leave + pitch;
+  }
+  return rows.map(({points, stub, entry, leave}) =>
+    leader(points, stub ? [stub * 0.75, entry, leave] : [entry, leave]));
+}
+
+function outline({x, y, width, height}) {
+  return [{x, y}, {x: x + width, y}, {x: x + width, y: y + height}, {x, y: y + height}];
+}
+
+function directLeader({source, exit, port}) {
+  return leader(distance(source, exit) ? [source, exit, port] : [source, port]);
+}
+
+// Order overlapping runs by their exits, from the outside of the bend in.
+// Aligned links and isolated diagonals need no extra corners.
+function runs(links, side) {
+  const groups = [];
+  for (const direction of [-1, 1]) {
+    const u = p => direction * along(p, side);
+    const rows = links.filter(r => r.side === side && u(r.port) - u(r.source) >= gap)
+      .sort((a, b) => direction * (a.lane - b.lane));
+    let indices = [];
+    for (const [i, r] of rows.entries()) {
+      if (!i || u(r.source) > u(rows[i - 1].port) + span(rows[i - 1].card, side)) {
+        indices = [];
+        groups.push({direction, indices});
+      }
+      indices.push(r.item.index);
     }
   }
-  return routes.map(r => {
-    const {source, exit, side} = r, port = placements[r.item.index].port;
-    const start = "M" + coord(source);
-    const end = "L" + coord(port);
-    if (!turn(source, exit, port)) return start + end;
-    const angular = start + "L" + coord(exit) + end;
-    if (reference) return angular;
-    const normal = horizontal(side) ? "y" : "x";
-    const inside = Math.abs(source[normal] - exit[normal]);
-    const outside = Math.abs(port[normal] - exit[normal]);
-    // Use the same depth on either side of the board edge. Adjacent bends
-    // then fan out smoothly even when their leaders approach at different angles.
-    let depth = Math.min(Math.min(board.width, board.height) / 5, 0.8 * inside, 0.8 * outside);
-    for (let attempt = 0; attempt < 8 && depth > epsilon; attempt++, depth /= 2) {
-      const from = toward(exit, source, depth / inside), to = toward(exit, port, depth / outside);
-      const shape = [from, exit, to];
-      if (obstacles.every(o => o.owner === r || separated(shape, o.shape, stroke))) {
-        obstacles.push({owner: r, shape});
-        return start + "L" + coord(from) + "Q" + coord(exit) + " " + coord(to) + end;
+  return groups.filter(g => g.indices.length >= 2).sort((a, b) => b.indices.length - a.indices.length);
+}
+
+function clears(shapes, obstacles, stroke) {
+  return shapes.every(s => obstacles.every(o => separated(s, o, stroke)));
+}
+
+// Test the whole replacement against the final positions. A new path can
+// safely cross a diagonal that is being replaced in the same pass.
+function fitsRun(links, changed, stroke) {
+  const boxes = links.map(r => [outline(r.item.hotspot), outline(r.card)]);
+  return changed.every(i => links.every((other, j) => {
+    if (i === j) return true;
+    const {card, line} = links[i];
+    return !overlaps(card, other.card)
+      && clears(line.shapes, boxes[j], stroke)
+      && clears(line.shapes, other.line.shapes, stroke)
+      && clears(other.line.shapes, [boxes[i][1]], stroke);
+  }));
+}
+
+// Allow a crowded row to move outward as a unit. Align the facing edges
+// where possible without pushing taller cards beyond the new outer edge.
+function widen(links, side, amount) {
+  const axis = horizontal(side) ? "y" : "x";
+  const bank = links.filter(r => r.side === side);
+  const face = Math.max(...bank.map(r => outward(side) * r.port[axis])) + amount;
+  const back = Math.max(...bank.map(r => outward(side) * edge(r.card, side))) + amount;
+  return links.map(r => {
+    if (r.side !== side) return r;
+    const delta = Math.min(face, back - thickness(r.card, side)) * outward(side) - r.port[axis];
+    const move = p => ({...p, [axis]: p[axis] + delta});
+    const row = {...r, port: move(r.port), card: move(r.card)};
+    return {...row, line: directLeader(row)};
+  });
+}
+
+function alignRun(links, side, {direction, indices}, room, board, stroke) {
+  const wider = room && widen(links, side, room);
+  for (const pitch of [1.5 * gap, 1.25 * gap]) {
+    if (pitch <= 2 * stroke) break;
+    for (const trial of wider ? [links, wider] : [links]) {
+      const bank = indices.map(i => trial[i]);
+      const boxes = trial.flatMap(r => [r.item.hotspot, r.card]);
+      for (const outer of [false, true]) {
+        const group = parallelLeaders(bank, side, direction, board, boxes, pitch, stroke, outer);
+        if (!group || group.some(p => !p)) continue;
+        const result = trial.slice();
+        for (const [j, i] of indices.entries()) {
+          const line = group[j];
+          // Clamping the first outside point of the orthogonal guide
+          // gives the exact board exit, even at an overhanging card.
+          const p = line.points.find(p => p.x < 0 || p.x > board.width || p.y < 0 || p.y > board.height);
+          const exit = {x: clamp(p.x, 0, board.width), y: clamp(p.y, 0, board.height)};
+          result[i] = {...trial[i], line, exit};
+        }
+        const changed = trial === links ? indices : links.filter(r => r.side === side).map(r => r.item.index);
+        if (fitsRun(result, changed, stroke)) return result;
       }
     }
-    return angular;
+  }
+  return links;
+}
+
+function leaderPaths({routes, placements, bounds}, board, stroke, reference) {
+  let links = routes.map((r, i) => {
+    const row = {...r, ...placements[i]};
+    return {...row, line: directLeader(row)};
   });
+  if (reference) return links;
+  for (const side of sides) {
+    // Only the largest run can widen a side, by up to one gutter per
+    // leader and no more than 5% of the scene inside its outer padding.
+    const budget = Math.floor((thickness(bounds, side) - 2 * gap - stroke) * 0.05 / gap);
+    for (const [i, run] of runs(links, side).entries()) {
+      const room = i ? 0 : gap * Math.min(run.indices.length, budget);
+      links = alignRun(links, side, run, room, board, stroke);
+    }
+  }
+  // A port just inside the preferred card inset can leave a nearly
+  // straight line tilted. Slide it into alignment if the corners stay clear.
+  for (const r of links) {
+    if (r.line.points.length > 3) continue;
+    const {side, source, port, card} = r;
+    const at = along(source, side), offset = Math.abs(at - along(port, side));
+    const bend = turn(source, r.exit, port);
+    if (!bend && (offset < epsilon || offset > gap)) continue;
+    const others = links.flatMap(q => q === r ? []
+      : [outline(q.item.hotspot), outline(q.card), ...q.line.shapes]);
+    const inset = Math.min(gap, span(card, side) / 4);
+    if (offset <= gap && at >= along(card, side) + inset && at <= along(card, side) + span(card, side) - inset) {
+      const end = point(side, at, horizontal(side) ? port.y : port.x);
+      if (clears([[source, end]], others, stroke)) {
+        r.exit = point(side, at, edge(board, side));
+        r.port = end;
+        r.line = directLeader(r);
+        continue;
+      }
+    }
+    // For a constrained escape only the area cut off by the new fillet
+    // needs a further clearance check.
+    if (!bend) continue;
+    for (let radius = 1.5 * gap; radius >= 1; radius /= 2) {
+      const trial = leader(r.line.points, [radius]);
+      if (trial && clears(trial.shapes.slice(1, -1), others, stroke)) {
+        r.line = trial;
+        break;
+      }
+    }
+  }
+  return links;
 }
 
 // Group in photo coordinates, before card dimensions or routing can influence
@@ -764,7 +982,7 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
     dimension(card.height, "card height", Number.MIN_VALUE);
     return {id, hotspot: project(hotspot, board), card, type, orientation, pinCount};
   });
-  let routes = placementItems(parts).map((item, index) => {
+  const routes = placementItems(parts).map((item, index) => {
     const depth = side => sideDistance(item, board, side);
     const nearest = sides.reduce((a, b) => depth(b) < depth(a) ? b : a);
     return route({...item, index, nearest}, nearest, 0.5, 0, board);
@@ -778,13 +996,11 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
   }
   const seed = framed(routes, options);
   const layout = reference ? seed : compact(seed, options);
-  routes = layout.routes;
-  const paths = leaderPaths(routes, layout.placements, board, stroke, reference);
+  const links = leaderPaths(layout, board, stroke, reference);
   const byId = Object.create(null), grids = [];
-  for (const r of routes) {
-    const {card, port} = layout.placements[r.item.index];
-    const link = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path: paths[r.item.index],
-      points: distance(r.source, r.exit) === 0 ? [r.source, port] : [r.source, r.exit, port]};
+  for (const r of links) {
+    const {card, line: {path, points}} = r;
+    const link = {side: r.side, hotspot: r.item.hotspot, card, exit: r.exit, path, points};
     if (r.item.cells) {
       const grid = grids.push({...link, cells: r.item.cells}) - 1;
       for (const {id, hotspot, row, column, card: local} of r.item.members) {
@@ -794,5 +1010,6 @@ export function layoutDiagram({board: image, scale = 1, connectors, title = {wid
       byId[r.item.id] = link;
     }
   }
-  return {board, title: layout.heading, byId, grids, bounds: layout.bounds};
+  const {heading, bounds} = evaluate(layout.routes, links, options);
+  return {board, title: heading, byId, grids, bounds};
 }
