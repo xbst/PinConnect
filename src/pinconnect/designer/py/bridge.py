@@ -205,13 +205,13 @@ def _local_dir_warnings(board: Board) -> list[str]:
     return out
 
 
-def generate(board_toml: str, image_data_uri: str = "", theme_name: str = "") -> str:
+def generate(board_toml: str, image_data_uri: str = "", theme_name: str = "",
+             png_preview: bool = False) -> str:
     """Render a board TOML to a finished pinout page.
 
-    Runs the same sequence the CLI runs, against the same loaders, so the result
-    matches ``pinconnect`` byte for byte for the same input.  Returns JSON
-    holding the page, plus any warnings about input the browser cannot honor
-    and any the theme itself raised.
+    By default the result matches ``pinconnect`` byte for byte for the same input.
+    A PNG preview uses the selected theme with diagram export enabled. Returns
+    JSON holding the page, plus any warnings from the designer or theme.
     """
     WORK.mkdir(parents=True, exist_ok=True)
     BOARD_PATH.write_text(board_toml, encoding="utf-8")
@@ -225,6 +225,15 @@ def generate(board_toml: str, image_data_uri: str = "", theme_name: str = "") ->
         theme = load_theme(theme_name or board.theme, BOARD_PATH, board.theme_dir)
     except FileNotFoundError as e:
         raise RuntimeError(f"{e}\n\n{_CUSTOM_DIR_HINT}") from None
+
+    if png_preview:
+        # load_theme returns a fresh theme for each render. Only the temporary
+        # PNG preview needs the viewer's diagram and its canvas exporter.
+        theme.behavior.default_view = "diagram"
+        theme.behavior.view_switch_button = False
+        theme.behavior.diagram_export_button = True
+        # The fullscreen fallback needs a page URL that accepts query parameters.
+        theme.behavior.fullscreen_button = False
 
     html = generate_html(
         board, connector_types,

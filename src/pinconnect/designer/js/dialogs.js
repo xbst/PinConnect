@@ -1,4 +1,4 @@
-// The Generate preview and the About box.
+// HTML and PNG previews and the About box.
 //
 // Generate renders through the same code path as the `pinconnect` command, so
 // what the preview shows is what the downloaded file contains.
@@ -19,7 +19,7 @@ function openModal(title, { wide = false } = {}) {
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
   backdrop.innerHTML =
-    `<div class="modal${wide ? " modal-wide" : ""}" role="dialog" aria-modal="true">` +
+    `<div class="modal${wide ? " modal-wide" : ""}" role="dialog" aria-modal="true" aria-label="${esc(title)}">` +
     `<div class="modal-head"><span class="modal-title">${esc(title)}</span>` +
     `<button class="modal-close" title="Close">&times;</button></div>` +
     `<div class="modal-body"></div></div>`;
@@ -53,16 +53,12 @@ function saveFile(text, suggestedName, mime) {
   setTimeout(() => URL.revokeObjectURL(a.href), 0);
 }
 
-// ── Generate ────────────────────────────────────────────────────────
+// ── Shared preview ──────────────────────────────────────────────────
 
-// getToml returns the config as it stands. The dialog's Theme dropdown edits
-// that config, so each render has to read it afresh.
-export async function openGenerate(state, getToml) {
-  const { body, close, onClose } = openModal("Generate pinout", { wide: true });
-  const board = state.board;
-  const hasImage = !!state.imageDataUrl;
-  const themes = runtime.isReady() ? await runtime.themeCatalog() : [];
-  const current = (board && board.theme) || "default";
+function openPreview(state, title, controls, note) {
+  const { body, close, onClose } = openModal(title, { wide: true });
+  const themes = state.themes.slice();
+  const current = state.board?.theme || "default";
   if (!themes.some((t) => t.name === current)) {
     themes.push({ name: current, display: current });
   }
@@ -74,24 +70,100 @@ export async function openGenerate(state, getToml) {
       `<option value="${esc(t.name)}"${t.name === current ? " selected" : ""}>${esc(t.display)}</option>`
     ).join("") +
     `</select></label>` +
+    controls +
+    `</div>` +
+    `<p class="gen-warn" id="gen-warn" hidden></p>` +
+    `<div class="gen-preview" id="gen-preview"></div>` +
+    `<p class="gen-note">${note}</p>`;
+
+  const previewEl = body.querySelector("#gen-preview");
+  const themeEl = body.querySelector("#gen-theme");
+  const warningEl = body.querySelector("#gen-warn");
+  // Keep Tab and Enter in the preview while the toolbar is covered.
+  const opener = document.activeElement;
+  const app = document.querySelector(".app");
+  app.inert = true;
+  themeEl.focus();
+  let previewUrl = null;
+  onClose(() => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    app.inert = false;
+    opener.focus();
+  });
+
+  const showPage = ({ html, warnings }, frameTitle) => {
+    if (!body.isConnected) return;
+    warningEl.hidden = !warnings.length;
+    warningEl.textContent = warnings.join(" ");
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    const frame = document.createElement("iframe");
+    frame.title = frameTitle;
+    frame.src = previewUrl;
+    previewEl.replaceChildren(frame);
+    return frame;
+  };
+  const showError = (e) => {
+    warningEl.hidden = true;
+    previewEl.innerHTML = `<pre class="gen-error" role="alert">${esc(e.message || e)}</pre>`;
+  };
+  return { body, close, onClose, previewEl, themeEl, showPage, showError };
+}
+
+// ── PNG ─────────────────────────────────────────────────────────────
+
+// The viewer handles the snapshot, jumper choices and mobile download dialog.
+// Keep the temporary theme override and page out of the board and HTML export.
+export async function openPng(state, boardToml) {
+  const { body, close, themeEl, showPage, showError } = openPreview(
+    state, "Export PNG",
+    `<label class="gen-theme">Colors <select id="png-colors">` +
+    `<option value="light">Light</option><option value="dark">Dark</option></select></label>`,
+    "Theme and color changes apply only to this PNG. Use <strong>Save diagram as PNG</strong> " +
+    "or the download icon to save the full diagram at any zoom level."
+  );
+  body.classList.add("png-export");
+  const colors = body.querySelector("#png-colors");
+  colors.value = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const applyColors = () => {
+    body.querySelector("iframe")?.contentWindow.postMessage({ pinconnectTheme: colors.value }, location.origin);
+  };
+  const refresh = async () => {
+    try {
+      const out = await runtime.generate(boardToml, {
+        imageDataUri: state.imageDataUrl, themeName: themeEl.value, pngPreview: true,
+      });
+      showPage(out, "PNG diagram preview")?.addEventListener("load", applyColors);
+    } catch (e) {
+      showError(e);
+    }
+  };
+  themeEl.addEventListener("change", refresh);
+  colors.addEventListener("change", applyColors);
+  await refresh();
+  return close;
+}
+
+// ── Generate HTML ───────────────────────────────────────────────────
+
+// getToml returns the config as it stands. The dialog's Theme dropdown edits
+// that config, so each render has to read it afresh.
+export async function openGenerate(state, getToml) {
+  const board = state.board;
+  const hasImage = !!state.imageDataUrl;
+  const { body, close, onClose, previewEl, themeEl, showPage, showError } = openPreview(
+    state, "Generate pinout",
     `<label class="gen-embed"><input type="checkbox" id="gen-embed"` +
     `${hasImage ? " checked" : " disabled"}> Embed image</label>` +
     `<span class="gen-status" id="gen-status">Rendering…</span>` +
     `<span class="gen-spacer"></span>` +
-    `<button id="gen-download" class="primary">Download</button>` +
-    `</div>` +
-    `<p class="gen-warn" id="gen-warn" hidden></p>` +
-    `<div class="gen-preview" id="gen-preview"></div>` +
-    `<p class="gen-note">${hasImage
+    `<button id="gen-download" class="primary">Download</button>`,
+    hasImage
       ? "Embedding gives one self-contained file. Without it the page is smaller but loads the board image from beside it."
-      : "No board image is loaded, so the page will reference the image named in the config."}</p>`;
-
+      : "No board image is loaded, so the page will reference the image named in the config."
+  );
   const statusEl = body.querySelector("#gen-status");
-  const previewEl = body.querySelector("#gen-preview");
-  const themeEl = body.querySelector("#gen-theme");
   const embedEl = body.querySelector("#gen-embed");
-  let previewUrl = null;
-  onClose(() => { if (previewUrl) URL.revokeObjectURL(previewUrl); });
 
   // Honor the height protocol the generated page speaks, the same one
   // md-iframe's listener implements. A theme that stacks the connector list
@@ -137,13 +209,6 @@ export async function openGenerate(state, getToml) {
   };
   setOk(false);
 
-  const showWarnings = (warnings) => {
-    const el = body.querySelector("#gen-warn");
-    if (!warnings.length) { el.hidden = true; el.textContent = ""; return; }
-    el.hidden = false;
-    el.textContent = warnings.join(" ");
-  };
-
   const showSize = async () => {
     if (!ok) return;
     try {
@@ -161,15 +226,11 @@ export async function openGenerate(state, getToml) {
       const out = await render(true);
       embeddedHtml = out.html;
       setOk(true);
-      showWarnings(out.warnings);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = URL.createObjectURL(new Blob([embeddedHtml], { type: "text/html" }));
-      previewEl.innerHTML = `<iframe src="${previewUrl}" title="Pinout preview"></iframe>`;
+      showPage(out, "Pinout preview");
       await showSize();
     } catch (e) {
       setOk(false);
-      showWarnings([]);
-      previewEl.innerHTML = `<pre class="gen-error">${esc(e && e.message ? e.message : e)}</pre>`;
+      showError(e);
       statusEl.textContent = "Failed";
     }
   };
@@ -205,8 +266,8 @@ export function openAbout() {
   body.innerHTML =
     `<p>PinConnect turns an image of a circuit board into an interactive pinout ` +
     `diagram. Load a board image, draw a box over each connector, label the pins, ` +
-    `then press <strong>Generate</strong> to get a single HTML file you can open ` +
-    `in a browser or embed in a documentation site.</p>` +
+    `then choose <strong>Generate HTML</strong> for an interactive page or ` +
+    `<strong>Export PNG</strong> for an image of the full diagram.</p>` +
     `<p>This designer runs the real generator in your browser, so nothing is ` +
     `uploaded. There is also a <code>pinconnect</code> command for regenerating ` +
     `pinouts from a saved config.</p>` +

@@ -6,7 +6,7 @@ import { ConnectorPanel } from "./connector-panel.js";
 import { ConnectorListPanel } from "./connector-list-panel.js";
 import { serializeBoardToml } from "./toml-io.js";
 import * as runtime from "./runtime.js";
-import { openGenerate, openAbout, maybeShowAboutOnFirstVisit } from "./dialogs.js";
+import { openGenerate, openPng, openAbout, maybeShowAboutOnFirstVisit } from "./dialogs.js";
 
 const state = new BoardState();
 
@@ -395,6 +395,19 @@ height = 600
 
   document.getElementById("generate-btn").addEventListener("click", () => {
     openGenerate(state, () => editorPanel.getValue());
+  });
+  const pngBtn = document.getElementById("export-png-btn");
+  const updatePngButton = () => {
+    pngBtn.disabled = !state.imageDataUrl || !state.themes.length;
+    pngBtn.title = state.imageDataUrl ? "Preview and save the full diagram" : "Open a board image to export a PNG";
+  };
+  state.on("catalogs-loaded", updatePngButton);
+  state.on("image-changed", updatePngButton);
+  updatePngButton();
+  pngBtn.addEventListener("click", () => {
+    // Pick up the theme from a TOML edit even before its debounce expires.
+    editorPanel.flushChanges();
+    openPng(state, editorPanel.getValue());
   });
   document.getElementById("about-btn").addEventListener("click", openAbout);
 
