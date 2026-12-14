@@ -111,7 +111,7 @@ export class EditorPanel {
     });
     this.state.on("board-changed", ({ origin }) => {
       if (origin === "editor") return;
-      if (origin === "undo" && this.state.sourceText !== null) {
+      if ((origin === "undo" || origin === "import") && this.state.sourceText !== null) {
         this._setSourceText(this.state.sourceText);
         return;
       }

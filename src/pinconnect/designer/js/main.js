@@ -1,12 +1,12 @@
-import { Board, Connector, Pin } from "./board-model.js";
+import { Board } from "./board-model.js";
 import { BoardState } from "./state.js";
 import { EditorPanel } from "./editor-panel.js";
 import { BoardPanel } from "./board-panel.js";
 import { ConnectorPanel } from "./connector-panel.js";
 import { ConnectorListPanel } from "./connector-list-panel.js";
-import { serializeBoardToml } from "./toml-io.js";
+import { parseBoardToml } from "./toml-io.js";
 import * as runtime from "./runtime.js";
-import { openGenerate, openAbout, maybeShowAboutOnFirstVisit } from "./dialogs.js";
+import { openGenerate, openPng, openAbout, maybeShowAboutOnFirstVisit } from "./dialogs.js";
 
 const state = new BoardState();
 
@@ -32,6 +32,7 @@ async function loadCatalogs() {
 function setupRuntimeStatus() {
   const el = document.getElementById("runtime-status");
   const genBtn = document.getElementById("generate-btn");
+  const htmlBtn = document.getElementById("open-html-btn");
   const drawButtons = document.querySelectorAll("[data-draw-mode]");
   const labels = {
     runtime: "Starting renderer…",
@@ -44,6 +45,7 @@ function setupRuntimeStatus() {
       el.textContent = "Renderer unavailable";
       el.title = detail;
       genBtn.disabled = true;
+      htmlBtn.disabled = true;
       for (const btn of drawButtons) {
         btn.disabled = true;
         btn.title = "The renderer could not start, so connector types are unavailable.";
@@ -55,6 +57,7 @@ function setupRuntimeStatus() {
     el.title = "";
     const ready = phase === "ready";
     genBtn.disabled = !ready;
+    htmlBtn.disabled = !ready;
     // Drawing a box creates a connector, which needs a type from the catalog.
     for (const btn of drawButtons) {
       btn.disabled = !ready;
@@ -237,7 +240,57 @@ function setupUnloadGuard(editorPanel) {
   });
 }
 
-function setupFileIO(editorPanel) {
+function setupFileIO(editorPanel, boardPanel) {
+  const notice = document.getElementById("import-notice");
+  const dismiss = () => { notice.hidden = true; };
+  notice.querySelector("button").addEventListener("click", dismiss);
+  state.on("board-changed", dismiss);
+  const showNotice = (message, error = false) => {
+    notice.classList.toggle("error", error);
+    notice.querySelector("span").textContent = message;
+    notice.hidden = false;
+  };
+
+  const htmlBtn = document.getElementById("open-html-btn");
+  const htmlFile = document.getElementById("open-html");
+  htmlBtn.addEventListener("click", () => htmlFile.click());
+  htmlFile.addEventListener("change", async () => {
+    const file = htmlFile.files[0];
+    if (!file) return;
+    htmlFile.value = "";
+    htmlBtn.disabled = true;
+    try {
+      // Treat the entire page as text. Only the recovered TOML and a
+      // validated image data URL ever enter the designer.
+      const { toml, imageDataUrl, warnings } = await runtime.recoverHtml(await file.text());
+      const { board, connectors } = parseBoardToml(toml);
+      // Undo can only snapshot source that has synced to the board.
+      if (!editorPanel.flushChanges()) {
+        state.emit("source-error", {});
+        return;
+      }
+      if (hasUnsavedChanges(editorPanel) && !confirm("Replace the current board and its unsaved edits?")) return;
+      boardPanel.setDrawMode(false);
+      state.openPinout({ ...board, connectors }, toml, imageDataUrl);
+      markSaved(editorPanel.getValue());
+      if (!imageDataUrl) warnings.push("Choose Open Image to load the photo.");
+      if (warnings.length) showNotice(warnings.join(" "));
+    } catch (e) {
+      showNotice("Could not open this PinConnect HTML file. " + e.message, true);
+    } finally {
+      htmlBtn.disabled = false;
+    }
+  });
+
+  const saveImage = document.getElementById("save-image");
+  state.on("image-changed", () => { saveImage.disabled = !state.imageDataUrl; });
+  saveImage.addEventListener("click", () => {
+    const a = document.createElement("a");
+    a.href = state.imageDataUrl;
+    a.download = state.imageName;
+    a.click();
+  });
+
   document.getElementById("open-image").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -326,7 +379,7 @@ async function init() {
     editorPanel.textarea.focus();
   });
   setupResizers();
-  setupFileIO(editorPanel);
+  setupFileIO(editorPanel, boardPanel);
   setupThemeSelect();
   setupBoardTitle();
 
@@ -395,6 +448,19 @@ height = 600
 
   document.getElementById("generate-btn").addEventListener("click", () => {
     openGenerate(state, () => editorPanel.getValue());
+  });
+  const pngBtn = document.getElementById("export-png-btn");
+  const updatePngButton = () => {
+    pngBtn.disabled = !state.imageDataUrl || !state.themes.length;
+    pngBtn.title = state.imageDataUrl ? "Preview and save the full diagram" : "Open a board image to export a PNG";
+  };
+  state.on("catalogs-loaded", updatePngButton);
+  state.on("image-changed", updatePngButton);
+  updatePngButton();
+  pngBtn.addEventListener("click", () => {
+    // Pick up the theme from a TOML edit even before its debounce expires.
+    editorPanel.flushChanges();
+    openPng(state, editorPanel.getValue());
   });
   document.getElementById("about-btn").addEventListener("click", openAbout);
 

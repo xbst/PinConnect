@@ -14,7 +14,7 @@ import mimetypes
 import sys
 from pathlib import Path
 
-from .config import load_all_connector_types, load_board, load_theme
+from .config import board_toml, load_all_connector_types, load_board, load_theme
 from .renderer import generate_html
 
 
@@ -32,21 +32,24 @@ def _embed_image(path: Path) -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def _add_render_arguments(parser: argparse.ArgumentParser) -> None:
+def _add_render_arguments(parser: argparse.ArgumentParser, *, recovery: bool = False) -> None:
     """The config and the options that shape its rendering, shared by both commands."""
     parser.add_argument(
         "config",
         nargs="?",
         type=Path,
         default=None,
-        help="Path to the board pinout TOML config file.",
+        help=("Board TOML to render or PinConnect HTML to recover." if recovery else
+              "Path to the board pinout TOML config file."),
     )
     parser.add_argument(
         "-o", "--output",
         type=Path,
         default=None,
-        help="Output HTML file path.  Defaults to <config_stem>.pinout.html "
-             "next to the config file.",
+        help=("Output HTML or recovered TOML path. Defaults to <name>.pinout.html "
+              "or <name>.recovered.toml beside the input." if recovery else
+              "Output HTML file path.  Defaults to <config_stem>.pinout.html "
+              "next to the config file."),
     )
     parser.add_argument(
         "-i", "--image-embed",
@@ -94,9 +97,9 @@ def _render(args: argparse.Namespace) -> None:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
-    theme_name = args.theme or board.theme
+    board.theme = args.theme or board.theme
     try:
-        theme = load_theme(theme_name, config_path, board.theme_dir)
+        theme = load_theme(board.theme, config_path, board.theme_dir)
     except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
@@ -136,26 +139,68 @@ def _render(args: argparse.Namespace) -> None:
     print(f"Generated: {out_path}  ({len(board.connectors)} connectors)")
 
 
+def _create_output(path: Path, *, exact: bool = False):
+    """Reserve a fresh file, even if an old copy or a symlink already exists."""
+    candidate = path
+    number = 1
+    while True:
+        try:
+            return candidate.open("xb")
+        except FileExistsError:
+            if exact:
+                raise ValueError(f"{path} already exists. Choose a new TOML path with -o.") from None
+            number += 1
+            candidate = path.with_name(f"{path.stem}-{number}{path.suffix}")
+
+
+def _recover(path: Path, output: Path | None) -> None:
+    from .recovery import recover_html
+
+    result = recover_html(path.read_text(encoding="utf-8-sig"))
+    stem = path.stem
+    if stem.lower().endswith(".pinout"):
+        stem = stem[:-7]
+    dest = output or path.with_name(f"{stem}.recovered.toml")
+    created = []
+    try:
+        with _create_output(dest, exact=output is not None) as config:
+            created.append(Path(config.name))
+            if result.image is not None:
+                with _create_output(dest.parent / result.board.image) as photo:
+                    created.append(Path(photo.name))
+                    result.board.image = created[-1].name
+                    photo.write(result.image)
+            config.write(board_toml(result.board).encode("utf-8"))
+    except (OSError, ValueError):
+        for file in created:
+            file.unlink(missing_ok=True)
+        raise
+    for warning in result.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    for file in created:
+        print(f"Recovered: {file}")
+
+
 _MODES = """\
 modes:
-  pinconnect                 open the designer in a browser
-  pinconnect board.toml      render board.toml to board.pinout.html
+  pinconnect                     open the designer in a browser
+  pinconnect board.toml          render board.toml to board.pinout.html
+  pinconnect board.pinout.html   recover editable TOML and any embedded image
 """
 
 
 def main(argv: list[str] | None = None) -> None:
-    """The ``pinconnect`` command: render a config, or open the designer without one."""
+    """Render a config, recover a pinout, or open the designer without a file."""
     parser = argparse.ArgumentParser(
         prog="pinconnect",
         # Wrapped by hand: the raw formatter keeps the epilog's columns, and
         # it applies to the description too.
-        description="Render a board TOML config to an interactive pinout page "
-                    "for\ndocumentation sites.  Without a config, open the "
-                    "visual designer that\nwrites one.",
+        description="Render board TOML to an interactive pinout or recover a board from HTML.\n"
+                    "Without a file, open the visual designer.",
         epilog=_MODES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    _add_render_arguments(parser)
+    _add_render_arguments(parser, recovery=True)
     parser.add_argument(
         "--port",
         type=int,
@@ -208,6 +253,15 @@ def main(argv: list[str] | None = None) -> None:
                      f"{'applies' if len(designer_only) == 1 else 'apply'} "
                      "only to the designer, which opens when no config file "
                      "is given")
+    if args.config.suffix.lower() in (".html", ".htm"):
+        if args.image_embed is not None or args.theme is not None:
+            parser.error("--image-embed and --theme apply only when rendering TOML")
+        try:
+            _recover(args.config, args.output)
+        except (OSError, ValueError) as e:
+            print(f"Error: cannot recover {args.config}: {e}", file=sys.stderr)
+            sys.exit(1)
+        return
     _render(args)
 
 

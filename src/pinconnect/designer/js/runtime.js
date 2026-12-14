@@ -169,20 +169,29 @@ function pythonMessage(e) {
   return tail ? `${body}\n${tail}` : body;
 }
 
+export async function recoverHtml(page) {
+  try {
+    return JSON.parse((await bridge()).recover(page));
+  } catch (e) {
+    throw new Error(pythonMessage(e));
+  }
+}
+
 /**
  * Render a board TOML to a finished pinout page.
  * Passing an image data URI embeds the image; omitting it leaves the page
- * referencing the image by the relative path in the config.
+ * referencing the image by the relative path in the config. pngPreview
+ * enables diagram export only for the designer's temporary preview.
  *
  * Resolves to {html, warnings}. A warning means the board asked for something
  * the browser cannot do, such as reading connector types from a local folder,
  * so the page rendered but would not match what the CLI produces -- or that the
  * theme holds a color that will not parse as CSS.
  */
-export async function generate(boardToml, { imageDataUri = "", themeName = "" } = {}) {
+export async function generate(boardToml, { imageDataUri = "", themeName = "", pngPreview = false } = {}) {
   let raw;
   try {
-    raw = (await bridge()).generate(boardToml, imageDataUri, themeName);
+    raw = (await bridge()).generate(boardToml, imageDataUri, themeName, pngPreview);
   } catch (e) {
     throw new Error(pythonMessage(e));
   }

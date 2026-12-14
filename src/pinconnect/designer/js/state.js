@@ -8,6 +8,7 @@ export class BoardState {
     this.symbolNames = [];     // named-icon list for the connector symbol field
     this.selectedConnectorId = null;
     this.imageDataUrl = null;
+    this.imageName = "";
     // The editor keeps the last successfully synchronized source here so
     // structural undo/redo can restore comments and formatting as well.
     this.sourceText = null;
@@ -74,6 +75,7 @@ export class BoardState {
       // The photo is history too: undoing an image load must not leave the new
       // photo on screen, and in Generate, under the old image's dimensions.
       imageDataUrl: this.imageDataUrl,
+      imageName: this.imageName,
     };
   }
 
@@ -87,7 +89,7 @@ export class BoardState {
     this.emit("undo-changed", {});
   }
 
-  _restoreSnapshot(snap) {
+  _restoreSnapshot(snap, origin = "undo") {
     this._isRestoring = true;
     this.board = new Board({
       ...snap,
@@ -98,15 +100,16 @@ export class BoardState {
     });
     this.selectedConnectorId = snap.selectedConnectorId;
     this.sourceText = snap.sourceText ?? null;
-    const imageChanged = (snap.imageDataUrl ?? null) !== this.imageDataUrl;
+    const imageChanged = (snap.imageDataUrl ?? null) !== this.imageDataUrl || origin === "import";
     this.imageDataUrl = snap.imageDataUrl ?? null;
-    this._origin = "undo";
+    this.imageName = snap.imageName ?? "";
+    this._origin = origin;
     this.dirty = true;
     // Swap the photo before the board redraws, in the order an image load uses.
     if (imageChanged) {
       this.emit("image-changed", { dataUrl: this.imageDataUrl, width: this.board.width, height: this.board.height });
     }
-    this.emit("board-changed", { board: this.board, origin: "undo" });
+    this.emit("board-changed", { board: this.board, origin });
     this.emit("selection-changed", { connectorId: this.selectedConnectorId });
     this._origin = null;
     this._isRestoring = false;
@@ -127,6 +130,16 @@ export class BoardState {
     this._restoreSnapshot(this._redoStack.pop());
   }
 
+  // Replace the source, selection and photo together, including clearing
+  // the previous board's photo when this pinout only links to an image.
+  openPinout(board, sourceText, imageDataUrl) {
+    this._pushUndo();
+    this._restoreSnapshot({
+      ...board, sourceText, selectedConnectorId: null,
+      imageDataUrl: imageDataUrl || null, imageName: imageDataUrl ? board.image : "",
+    }, "import");
+  }
+
   setBoard(board, origin = "init") {
     if (!this._prepareMutation(origin)) return;
     if (origin !== "init") this._pushUndo();
@@ -145,6 +158,7 @@ export class BoardState {
       this._pushUndo();
     }
     this.imageDataUrl = dataUrl;
+    this.imageName = imageName;
     if (this.board) {
       this.board.image = imageName;
       this.board.width = width;
