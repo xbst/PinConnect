@@ -264,8 +264,12 @@ function setupFileIO(editorPanel, boardPanel) {
       // validated image data URL ever enter the designer.
       const { toml, imageDataUrl, warnings } = await runtime.recoverHtml(await file.text());
       const { board, connectors } = parseBoardToml(toml);
+      // Undo can only snapshot source that has synced to the board.
+      if (!editorPanel.flushChanges()) {
+        state.emit("source-error", {});
+        return;
+      }
       if (hasUnsavedChanges(editorPanel) && !confirm("Replace the current board and its unsaved edits?")) return;
-      editorPanel.flushChanges();
       boardPanel.setDrawMode(false);
       state.openPinout({ ...board, connectors }, toml, imageDataUrl);
       markSaved(editorPanel.getValue());
