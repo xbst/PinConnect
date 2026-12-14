@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import base64
+import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 if sys.version_info >= (3, 11):
@@ -172,6 +173,39 @@ class Board:
     connectors: list[Connector] = field(default_factory=list)
 
 
+def board_toml(board: Board) -> str:
+    """Write the editable board fields, without publishing comments or unrelated TOML."""
+    lines: list[str] = []
+
+    def table(header, obj, indent=""):
+        if lines:
+            lines.append("")
+        lines.append(indent + header)
+        for f in fields(obj):
+            value = getattr(obj, f.name)
+            if f.name in ("connectors", "pins", "settings"):
+                continue  # Separate arrays of tables below.
+            if f.name == "jumpers":
+                value = [f"{a}-{b}" for a, b in value]
+            if value == f.default and f.name not in ("x1", "y1", "x2", "y2"):
+                continue
+            # JSON strings, booleans, numbers and lists of strings are valid
+            # TOML too, except for DEL. Keep each value on one editor line.
+            text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            text = (text.replace("\x7f", "\\u007f")
+                    .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+            lines.append(f"{indent}{f.name} = {text}")
+
+    table("[board]", board)
+    for c in board.connectors:
+        table("[[connector]]", c)
+        for pin in c.pins:
+            table("[[connector.pin]]", pin, "  ")
+        for setting in c.settings:
+            table("[[connector.setting]]", setting, "  ")
+    return "\n".join(lines) + "\n"
+
+
 # ── Loading ──────────────────────────────────────────────────────────
 
 def _require(table: dict, key: str, ctx: str):
@@ -200,14 +234,18 @@ _PINOUT_SIDES = frozenset({"bottom", "left", "top", "right"})
 
 
 def load_board(path: Path) -> Board:
+    return parse_board(path.read_bytes().decode("utf-8"), path.name)
+
+
+def parse_board(text: str, filename: str = "board.toml") -> Board:
+    """Read a board without resolving any of its file references."""
     try:
-        with open(path, "rb") as f:
-            raw = tomllib.load(f)
+        raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
-        raise ValueError(f"invalid TOML in {path.name}: {e}") from None
+        raise ValueError(f"invalid TOML in {filename}: {e}") from None
 
     if "board" not in raw:
-        raise ValueError(f"{path.name}: missing required [board] table")
+        raise ValueError(f"{filename}: missing required [board] table")
     b = raw["board"]
 
     width = _require(b, "width", "[board]")

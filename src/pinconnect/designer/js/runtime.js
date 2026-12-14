@@ -169,6 +169,14 @@ function pythonMessage(e) {
   return tail ? `${body}\n${tail}` : body;
 }
 
+export async function recoverHtml(page) {
+  try {
+    return JSON.parse((await bridge()).recover(page));
+  } catch (e) {
+    throw new Error(pythonMessage(e));
+  }
+}
+
 /**
  * Render a board TOML to a finished pinout page.
  * Passing an image data URI embeds the image; omitting it leaves the page

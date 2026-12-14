@@ -7,6 +7,7 @@ generator itself stays a pure CLI concern.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 from dataclasses import fields
@@ -18,23 +19,23 @@ from pinconnect.config import (
     Connector,
     ConnectorType,
     Pin,
+    board_toml,
     load_all_connector_types,
-    load_board,
     load_connector_type,
     load_theme,
+    parse_board,
     parse_settings,
 )
 from pinconnect.renderer import generate_html, render_connector_svg
+from pinconnect.recovery import recover_html
 from pinconnect.symbols import SYMBOLS, render_symbol
 
 _PKG = Path(_config.__file__).resolve().parent
 _BUNDLED_CONNECTORS = _PKG / "connectors"
 _BUNDLED_THEMES = _PKG / "themes"
 
-# Where board TOML is written before loading.  Nothing else lives here, so the
-# board's default relative connector_dir and theme_dir resolve to nothing and
-# fall through to the bundled sets, exactly as they do for a board file saved
-# somewhere with no sibling connectors directory.
+# Resolve relative theme and connector directories from an empty location
+# so lookups fall through to the bundled sets. The TOML stays in memory.
 WORK = Path("/pinconnect/work")
 BOARD_PATH = WORK / "board.toml"
 
@@ -205,6 +206,20 @@ def _local_dir_warnings(board: Board) -> list[str]:
     return out
 
 
+def recover(page: str) -> str:
+    """Import a saved pinout without ever loading it as a web page."""
+    result = recover_html(page)
+    uri = ""
+    if result.image is not None:
+        encoded = base64.b64encode(result.image).decode("ascii")
+        uri = f"data:{result.mime};base64,{encoded}"
+    return json.dumps({
+        "toml": board_toml(result.board),
+        "imageDataUrl": uri,
+        "warnings": result.warnings,
+    })
+
+
 def generate(board_toml: str, image_data_uri: str = "", theme_name: str = "",
              png_preview: bool = False) -> str:
     """Render a board TOML to a finished pinout page.
@@ -213,16 +228,14 @@ def generate(board_toml: str, image_data_uri: str = "", theme_name: str = "",
     A PNG preview uses the selected theme with diagram export enabled. Returns
     JSON holding the page, plus any warnings from the designer or theme.
     """
-    WORK.mkdir(parents=True, exist_ok=True)
-    BOARD_PATH.write_text(board_toml, encoding="utf-8")
-
-    board = load_board(BOARD_PATH)
+    board = parse_board(board_toml)
     try:
         connector_types = load_all_connector_types(board, BOARD_PATH)
     except FileNotFoundError as e:
         raise RuntimeError(f"{e}\n\n{_CUSTOM_DIR_HINT}") from None
     try:
-        theme = load_theme(theme_name or board.theme, BOARD_PATH, board.theme_dir)
+        board.theme = theme_name or board.theme
+        theme = load_theme(board.theme, BOARD_PATH, board.theme_dir)
     except FileNotFoundError as e:
         raise RuntimeError(f"{e}\n\n{_CUSTOM_DIR_HINT}") from None
 

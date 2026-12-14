@@ -99,6 +99,22 @@ html, body {
   display: none;
 }
 
+#import-notice:not([hidden]) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 20vh;
+}
+#import-notice.error { background: var(--danger-bg); }
+#import-notice button { margin-left: auto; padding: 1px 6px; }
+
 /* Theme selector: a plain label + a dropdown styled like the connector-form
    selects, rather than the button-like Open/Save labels. */
 .toolbar label.theme-field {
@@ -322,7 +338,8 @@ html, body {
   touch-action: pan-x pan-y;
 }
 
-#draw-mode-btn { margin-left: auto; padding: 2px 8px; font-size: 11px; }
+#save-image { margin-left: auto; }
+#draw-mode-btn, #save-image { padding: 2px 8px; font-size: 11px; }
 [data-draw-mode].active { border-color: var(--accent); color: var(--accent-hover); background: var(--accent-bg); }
 .toolbar-btn:disabled { opacity: 0.45; cursor: default; }
 
@@ -1197,6 +1214,8 @@ html, body {
 }
 
 @media (max-width: 700px) {
+  .toolbar { gap: 5px 6px; }
+  .toolbar button, .toolbar label { padding: 4px 7px; }
   /* Give both left-panel tabs the full phone width. Keep a bounded list/source
      area above the board and editor, each with its own existing scroll area. */
   .panels { flex-direction: column; overflow-y: auto; }

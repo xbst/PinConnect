@@ -1,13 +1,14 @@
 """SVG and HTML generation for interactive pinout diagrams."""
 from __future__ import annotations
 
+import base64
 import html
 import json
 import math
 from dataclasses import replace
 from pathlib import Path
 
-from .config import Board, Connector, ConnectorGeometry, ConnectorType, Pin, Theme, setting_name
+from .config import Board, Connector, ConnectorGeometry, ConnectorType, Pin, Theme, board_toml, setting_name
 from .symbols import render_symbol
 
 SCALE = 3.0
@@ -1259,7 +1260,11 @@ def generate_html(board: Board, connector_types: dict[str, ConnectorType], *,
         styles.append("export.css")
     scripts = "\n".join(viewer.joinpath(name).read_text(encoding="utf-8") for name in assets)
     destination = "Show classic view" if theme.behavior.default_view == "diagram" else "Show diagram"
+    # Keep the authored pins and settings, before diagram defaults and theme
+    # visibility rules. The photo itself lives only in the board's img tag.
+    source = base64.b64encode(board_toml(board).encode("utf-8")).decode("ascii")
     return _HTML_TEMPLATE.format(
+        source=source,
         title=html.escape(board.title), image_path=html.escape(image_src),
         img_w=board.width, img_h=board.height,
         theme_css=_render_theme_css(theme),
@@ -1342,6 +1347,7 @@ _HTML_TEMPLATE = '''\
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="pinconnect-source" content="1:{source}">
 <title>{title}</title>
 {font_head}
 <style>

@@ -26,6 +26,8 @@
       Open TOML
       <input type="file" id="open-toml" accept=".toml">
     </label>
+    <button id="open-html-btn" title="Recover a board from a PinConnect page" disabled>Open HTML</button>
+    <input type="file" id="open-html" accept=".html,.htm,text/html" hidden>
     <button id="save-toml">Save TOML</button>
     <button id="generate-btn" class="primary" disabled>Generate HTML</button>
     <button id="export-png-btn" class="primary" disabled>Export PNG</button>
@@ -36,6 +38,10 @@
     </label>
     <span class="runtime-status" id="runtime-status"></span>
     <button id="about-btn" class="icon-btn" title="About PinConnect">?</button>
+  </div>
+  <div id="import-notice" hidden>
+    <span role="status"></span>
+    <button class="toolbar-btn" aria-label="Dismiss import message">&times;</button>
   </div>
 
   <!-- Panels -->
@@ -76,6 +82,7 @@
       <div class="panel-board" id="panel-board">
         <div class="panel-board-header">
           Board Image
+          <button id="save-image" class="toolbar-btn" title="Download the original board image" disabled>Save Image</button>
           <button id="draw-mode-btn" class="toolbar-btn" data-draw-mode aria-pressed="false" disabled>+ Add Connector</button>
         </div>
         <div class="panel-board-body" id="board-body">
